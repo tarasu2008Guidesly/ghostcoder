@@ -2,7 +2,7 @@
   "name": "ghostcoder-local",
   "displayName": "GhostCoder for QA",
   "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "thennarasu",
   "license": "MIT",
   "engines": {
@@ -44,6 +44,14 @@
       {
         "command": "ghostcoder.trigger",
         "title": "GhostCoder: Suggest Now"
+      },
+      {
+        "command": "ghostcoder.writeTestFromSelection",
+        "title": "GhostCoder: Write Test from Selection"
+      },
+      {
+        "command": "ghostcoder.importTestCases",
+        "title": "GhostCoder: Import Manual Test Cases (Excel / CSV)"
       },
       {
         "command": "ghostcoder.writeTest",
@@ -318,6 +326,11 @@
           "type": "boolean",
           "default": true,
           "description": "Write this test: first let the model understand the test case as a list of steps (kept above the test), then write the code from those steps. More accurate with small models."
+        },
+        "ghostcoder.planModel": {
+          "type": "string",
+          "default": "",
+          "description": "Optional bigger model just for understanding test cases (e.g. qwen2.5-coder:7b). Grey text keeps using the fast model. Empty = same model."
         }
       }
     },
@@ -338,6 +351,18 @@
           "command": "ghostcoder.addTestCases",
           "group": "ghostcoder@2",
           "when": "resourceFilename =~ /\\.(spec|test)\\.[jt]s$/"
+        },
+        {
+          "command": "ghostcoder.writeTestFromSelection",
+          "group": "ghostcoder@0",
+          "when": "editorHasSelection"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "ghostcoder.importTestCases",
+          "group": "ghostcoder@1",
+          "when": "resourceExtname == .xlsx || resourceExtname == .csv"
         }
       ]
     }

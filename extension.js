@@ -12,6 +12,8 @@ const { findTodos } = require('./lib/match');
 const { resolveLocators, capturePageObject, knownStartUrl, needsStartUrl, fixStartUrl, readBaseUrl, stopAll, firstGoto } = require('./lib/resolve');
 const pom = require('./lib/pom');
 const planner = require('./lib/plan');
+const tcin = require('./lib/tcinput');
+const { readSheets } = require('./lib/xlsxread');
 const { createExcelData, needsExcelSetup } = require('./lib/excel-command');
 
 let statusItem;
@@ -58,6 +60,7 @@ async function providerOpts() {
 }
 
 let busyCount = 0;
+let stopRequested = false;
 function setStatus(state) {
   if (!statusItem) return;
   statusItem.command = 'ghostcoder.toggle';
@@ -290,25 +293,33 @@ function hasTestBelow(doc, line) {
   return false;
 }
 
+function casesIn(doc) {
+  const lines = [];
+  for (let i = 0; i < doc.lineCount; i++) lines.push(doc.lineAt(i).text);
+  return tcin.findCases(lines, tc.MARK);
+}
+
 async function writeTest(uri, line) {
   const editor = vscode.window.activeTextEditor;
   let doc = editor && editor.document;
   if (uri) doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString()) || doc;
   if (!doc) return;
-  if (line === undefined) {
-    const cur = editor.selection.active.line;
-    for (let l = cur; l >= Math.max(0, cur - 3); l--) if (TC_LINE.test(doc.lineAt(l).text)) { line = l; break; }
+  const cases = casesIn(doc);
+  const cur = line !== undefined ? line : editor.selection.active.line;
+  let tcase = cases.find((c) => cur >= c.startLine && cur <= c.endLine + 1) ||
+    [...cases].reverse().find((c) => c.startLine <= cur && cur - c.endLine <= 3);
+  if (!tcase) {
+    return vscode.window.showInformationMessage('GhostCoder: put the cursor on a test case comment, e.g.  // TC-104: login fails with wrong password  (or // Test: …, // Scenario: …), or select any test-case text and run "Write Test from Selection".');
   }
-  if (line === undefined) {
-    return vscode.window.showInformationMessage('GhostCoder: put the cursor on a comment like  // TC-104: login fails with wrong password  and try again.');
-  }
+  line = tcase.startLine;
   const title = doc.lineAt(line).text.trim();
-  // 1) Understand the test case first (plan), then write the code from the plan.
+  // 1. Understand the test case first (plan), then write the code from the plan.
   if (cfg().get('planFirst') !== false) {
-    const done = await writeTestFromPlan(doc, line, title);
+    const done = await writeTestFromPlan(doc, tcase);
     if (done) return;
     log('  plan step did not work — writing the test directly instead');
   }
+  line = tcase.endLine;
   // Generate on a fresh empty line under the comment (models then start new code instead of continuing the comment).
   if (line + 1 >= doc.lineCount || doc.lineAt(line + 1).text.trim() !== '') {
     const e0 = new vscode.WorkspaceEdit();
@@ -351,24 +362,30 @@ function knownTargets(doc) {
   return t;
 }
 
-// Returns true when the test was written (false → caller falls back to direct generation).
-async function writeTestFromPlan(doc, line, commentLine) {
-  const m = commentLine.match(/^\s*\/\/\s*((?:TC|[A-Z][A-Z0-9]+)[-_ ]?\d*)\s*[:\-–]\s*(.+?)\s*$/);
-  if (!m) return false;
-  const id = m[1].replace(/\s/g, '-');
-  const tcText = m[2];
+// Plan for a test case: clearly written steps → no model; otherwise the model (JSON) + GhostCoder's checks.
+async function planFor(doc, tcase, { progressTitle, quietNotes } = {}) {
   const root = wsFolder(doc) && wsFolder(doc).uri.fsPath;
   const base = readBaseUrl(root);
   const startUrl = base ? '' : knownStartUrl(extContext, doc);
-  const targets = knownTargets(doc);
-  const prompt = planner.planPrompt(tcText, { startUrl: startUrl || (base ? '/' : ''), knownTargets: Object.keys(targets) });
-  const opts = { ...(await providerOpts()), json: true };
+  const su = startUrl || (base ? '/' : '');
+  const text = tcin.caseText(tcase);
 
-  log(`→ plan     ${id}: "${tcText}" model=${opts.provider === 'openai' ? opts.apiModel : opts.model}`);
+  const direct = tcase.details.length ? planner.planFromDetails(tcase.title, tcase.details, { startUrl: su }) : null;
+  if (direct) {
+    const plan = planner.normalize({ steps: direct.steps }, text, { startUrl: su, title: tcase.title });
+    if (plan) { plan.notes.unshift('read the written steps directly (no model needed)'); return { plan }; }
+  }
+  const targets = knownTargets(doc);
+  const prompt = planner.planPrompt(text, { startUrl: su, knownTargets: Object.keys(targets) });
+  const opts = { ...(await providerOpts()), json: true };
+  if (cfg().get('planModel')) {
+    if (opts.provider === 'openai') opts.apiModel = cfg().get('planModel'); else opts.model = cfg().get('planModel');
+  }
+  log(`→ plan     ${tcase.id || ''} "${tcase.title}" model=${opts.provider === 'openai' ? opts.apiModel : opts.model}`);
   if (currentRequest) currentRequest.abort();
   const t0 = Date.now();
   const res = await vscode.window.withProgress(
-    { location: vscode.ProgressLocation.Notification, title: `GhostCoder: understanding ${id}…`, cancellable: true },
+    { location: vscode.ProgressLocation.Notification, title: progressTitle || `GhostCoder: understanding ${tcase.id || 'the test case'}…`, cancellable: true },
     async (p, token) => {
       p.report({ message: 'turning the test case into steps' });
       const req = providers.complete(opts, prompt, '');
@@ -384,33 +401,135 @@ async function writeTestFromPlan(doc, line, commentLine) {
       }
     }
   );
-  if (res.error) {
-    if (/aborted/.test(res.error.message)) { log('  plan stopped'); return true; } // stopped by the user: do nothing more
-    log('✖ plan error: ' + res.error.message);
-    return false;
-  }
-  const plan = planner.normalize(res.raw, tcText, { startUrl: startUrl || (base ? '/' : '') });
-  if (!plan || plan.steps.length < 2) { log('  the model\'s plan could not be read: ' + String(res.raw).slice(0, 200)); return false; }
-  log(`← plan in ${((Date.now() - t0) / 1000).toFixed(1)}s: ${plan.steps.length} steps${plan.notes.length ? ' · checked: ' + plan.notes.join('; ') : ''}`);
-  plan.steps.forEach((st, i) => log(`    ${i + 1}. ${planner.sentence(st)}`));
+  if (res.error) return { error: res.error, stopped: /aborted/.test(res.error.message) };
+  const plan = planner.normalize(res.raw, text, { startUrl: su, title: tcase.title });
+  if (!plan || plan.steps.length < 2) { log('  the model\'s plan could not be read: ' + String(res.raw).slice(0, 200)); return {}; }
+  log(`← plan in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  return { plan };
+}
 
-  if (doc.lineAt(line).text.trim() !== commentLine) { vscode.window.showWarningMessage('GhostCoder: the comment line changed while thinking — try again.'); return true; }
-  const code = planner.toCode(plan, { known: targets });
+// Returns true when the test was written (false → caller falls back to direct generation).
+async function writeTestFromPlan(doc, tcase) {
+  const before = doc.lineAt(tcase.startLine).text;
+  const r = await planFor(doc, tcase);
+  if (r.stopped) { log('  plan stopped'); return true; }
+  if (r.error) { log('✖ plan error: ' + r.error.message); return false; }
+  if (!r.plan) return false;
+  const plan = r.plan;
+  log(`  ${plan.steps.length} steps${plan.notes.length ? ' · checked: ' + plan.notes.join('; ') : ''}`);
+  plan.steps.forEach((st, i) => log(`    ${i + 1}. ${planner.sentence(st)}`));
+  if (doc.lineAt(tcase.startLine).text !== before) { vscode.window.showWarningMessage('GhostCoder: the test case changed while thinking — try again.'); return true; }
+  const id = tcase.id || tcin.nextId(doc.getText());
+  const code = planner.toCode(plan, { known: knownTargets(doc) });
   const block = planner.planBlock(plan, { id, mark: tc.MARK });
   const edit = new vscode.WorkspaceEdit();
-  edit.replace(doc.uri, doc.lineAt(line).range, block + '\n' + code);
+  edit.replace(doc.uri, new vscode.Range(tcase.startLine, 0, tcase.endLine, doc.lineAt(tcase.endLine).text.length), block + '\n' + code);
   await vscode.workspace.applyEdit(edit);
   await afterAccept(doc);
   const ed = vscode.window.activeTextEditor;
-  if (ed && ed.document === doc && typeof ed.revealRange === 'function') ed.revealRange(new vscode.Range(line, 0, Math.min(doc.lineCount - 1, line + 40), 0));
+  if (ed && ed.document === doc && typeof ed.revealRange === 'function') ed.revealRange(new vscode.Range(tcase.startLine, 0, Math.min(doc.lineCount - 1, tcase.startLine + 40), 0));
   const todos = (code.match(/TODO:/g) || []).length;
   const a = await vscode.window.showInformationMessage(
     `GhostCoder: understood ${id} as ${plan.steps.length} steps and wrote the test.` +
-      (plan.notes.length ? ` (Checked: ${plan.notes.join('; ')}.)` : '') +
+      (plan.notes.length ? ` (${plan.notes.join('; ')}.)` : '') +
       ' The steps are kept above the test — edit them and click "↻ Rebuild from steps" if anything is off.',
     ...(todos ? ['🔍 Resolve locators now'] : [])
   );
   if (a) await vscode.commands.executeCommand('ghostcoder.resolveLocators');
+  return true;
+}
+
+// Select any test-case text (a manual TC from Excel/Jira, a few lines of steps) → a test.
+async function writeTestFromSelection() {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.selection.isEmpty) return vscode.window.showInformationMessage('GhostCoder: select the test-case text first (title on the first line, steps below).');
+  const doc = editor.document;
+  const sel = editor.selection;
+  const parsed = tcin.parseFreeText(doc.getText(sel));
+  if (!parsed || !parsed.title) return;
+  const role = ctxEngine.fileRole(doc.fileName, doc.languageId);
+  if (role === 'test') {
+    // turn the selection into a comment test case in place, then write it
+    const lines = [`// ${parsed.id || tcin.nextId(doc.getText())}: ${parsed.title}`, ...parsed.details.map((d) => `// ${d}`)];
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(doc.uri, new vscode.Range(sel.start.line, 0, sel.end.line, doc.lineAt(sel.end.line).text.length), lines.join('\n'));
+    await vscode.workspace.applyEdit(edit);
+    return writeTest(doc.uri, sel.start.line);
+  }
+  // not a test file: create one
+  const root = wsFolder(doc) ? wsFolder(doc).uri.fsPath : path.dirname(doc.fileName);
+  const testsDir = ['tests', 'e2e', 'test'].map((d) => path.join(root, d)).find((d) => fs.existsSync(d)) || path.join(root, 'tests');
+  const slug = parsed.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'new-test';
+  let file = path.join(testsDir, slug + '.spec.ts');
+  let n = 2;
+  while (fs.existsSync(file)) file = path.join(testsDir, `${slug}-${n++}.spec.ts`);
+  fs.mkdirSync(testsDir, { recursive: true });
+  const body = [`import { test, expect } from '@playwright/test';`, '', `// ${parsed.id || 'TC-001'}: ${parsed.title}`, ...parsed.details.map((d) => `// ${d}`), ''].join('\n');
+  fs.writeFileSync(file, body, 'utf8');
+  const nd = await vscode.workspace.openTextDocument(file);
+  await vscode.window.showTextDocument(nd, { preview: false });
+  return writeTest(nd.uri, 2);
+}
+
+// A sheet of manual test cases (Excel / CSV) → one spec file with one test per row.
+async function importTestCases(fileArg) {
+  let file = fileArg && fileArg.fsPath;
+  if (!file) {
+    const pick = await vscode.window.showOpenDialog({ canSelectMany: false, filters: { 'Test cases': ['xlsx', 'csv'] }, title: 'GhostCoder: choose a manual test-case sheet (Excel or CSV)' });
+    if (!pick || !pick.length) return;
+    file = pick[0].fsPath;
+  }
+  let sheets;
+  try {
+    sheets = /\.csv$/i.test(file) ? [{ name: path.basename(file, '.csv'), rows: tcin.parseCsv(fs.readFileSync(file, 'utf8')) }] : readSheets(fs.readFileSync(file));
+  } catch (e) { return vscode.window.showErrorMessage('GhostCoder: could not read that file — ' + e.message); }
+  const all = [];
+  for (const sh of sheets) for (const c of tcin.casesFromSheet(sh.rows)) all.push({ ...c, sheet: sh.name });
+  if (!all.length) return vscode.window.showWarningMessage('GhostCoder: no test cases found. The first row must be headers like "TC ID, Title, Steps, Expected Result".');
+  const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || path.dirname(file);
+  const testsDir = ['tests', 'e2e', 'test'].map((d) => path.join(root, d)).find((d) => fs.existsSync(d)) || path.join(root, 'tests');
+  const slug = path.basename(file).replace(/\.(xlsx|csv)$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'imported';
+  let out = path.join(testsDir, slug + '.spec.ts');
+  let n = 2;
+  while (fs.existsSync(out)) out = path.join(testsDir, `${slug}-${n++}.spec.ts`);
+  fs.mkdirSync(testsDir, { recursive: true });
+  // write the cases as comments first, then let "Write this test" turn each one into code
+  const parts = [`import { test, expect } from '@playwright/test';`, ''];
+  all.forEach((c, i) => { parts.push(`// ${c.id || 'TC-' + String(i + 1).padStart(3, '0')}: ${c.title}`, ...c.details.map((d) => `// ${d}`), ''); });
+  fs.writeFileSync(out, parts.join('\n'), 'utf8');
+  const doc = await vscode.workspace.openTextDocument(out);
+  await vscode.window.showTextDocument(doc, { preview: false });
+  log(`Import: ${all.length} test case(s) from ${path.basename(file)} → ${path.relative(root, out)}`);
+  const a = await vscode.window.showInformationMessage(`GhostCoder: imported ${all.length} test case(s) into ${path.basename(out)}. Write all of them now? (You can stop any time.)`, 'Write all now', 'Later');
+  if (a !== 'Write all now') return;
+  let done = 0;
+  for (;;) {
+    if (busyCount === 0 && stopRequested) break;
+    const next = casesIn(doc)[0];
+    if (!next) break;
+    stopRequested = false;
+    await writeTestFromPlanQuiet(doc, next);
+    if (stopRequested) break;
+    done++;
+    vscode.window.setStatusBarMessage(`GhostCoder: written ${done}/${all.length}`, 3000);
+  }
+  log(`Import: wrote ${done} test(s)`);
+  vscode.window.showInformationMessage(`GhostCoder: wrote ${done} of ${all.length} test(s). Click "🔍 Resolve" at the top to fill in the locators.`);
+}
+
+// Like writeTestFromPlan but without the per-test pop-up (used for bulk import).
+async function writeTestFromPlanQuiet(doc, tcase) {
+  const r = await planFor(doc, tcase, { progressTitle: `GhostCoder: writing ${tcase.id || ''} ${tcase.title}`.slice(0, 80) });
+  if (r.stopped) { stopRequested = true; return false; }
+  let plan = r.plan;
+  if (!plan) plan = planner.normalize({ steps: [{ action: 'open', value: '/' }, { action: 'expectVisible', target: 'TODO: page loaded' }] }, tcase.title, { title: tcase.title });
+  const id = tcase.id || tcin.nextId(doc.getText());
+  const code = planner.toCode(plan, { known: knownTargets(doc) });
+  const block = planner.planBlock(plan, { id, mark: tc.MARK });
+  const edit = new vscode.WorkspaceEdit();
+  edit.replace(doc.uri, new vscode.Range(tcase.startLine, 0, tcase.endLine, doc.lineAt(tcase.endLine).text.length), block + '\n' + code);
+  await vscode.workspace.applyEdit(edit);
+  await afterAccept(doc);
   return true;
 }
 
@@ -484,14 +603,14 @@ async function afterAccept(doc) {
 // If the cursor is on / right after a "// TC-104: title" comment, tell the model exactly what to write.
 function tcTask(doc, position) {
   if (ctxEngine.fileRole(doc.fileName, doc.languageId) !== 'test') return '';
-  for (let l = position.line; l >= Math.max(0, position.line - 2); l--) {
-    const t = doc.lineAt(l).text;
-    if (l === position.line && t.slice(position.character).trim()) return '';
-    const m = t.match(/^\s*\/\/\s*((?:TC|[A-Z][A-Z0-9]+)[-_ ]?\d*)\s*[:\-–]\s*(.+?)\s*$/);
-    if (m) return `${m[1]}: ${m[2]}`;
-    if (t.trim() && l !== position.line) return '';
-  }
-  return '';
+  const from = Math.max(0, position.line - 8);
+  const lines = [];
+  for (let l = from; l <= position.line; l++) lines.push(doc.lineAt(l).text);
+  if (lines[lines.length - 1].slice(position.character).trim()) return '';
+  const cases = tcin.findCases(lines, tc.MARK);
+  const c = cases[cases.length - 1];
+  if (!c || from + c.endLine < position.line - 1) return '';
+  return `${c.id || 'TC'}: ${c.title}`;
 }
 
 // Show the Playwright import inside the grey text when the file has none yet and only comments are above the cursor.
@@ -631,9 +750,9 @@ const codeLens = {
     const lenses = [];
     const top = new vscode.Range(0, 0, 0, 0);
     if (role === 'test') {
-      for (let l = 0; l < doc.lineCount; l++) {
-        if (TC_LINE.test(doc.lineAt(l).text) && !hasTestBelow(doc, l)) {
-          lenses.push(new vscode.CodeLens(new vscode.Range(l, 0, l, 0), { title: '✨ Write this test (Ctrl+Alt+G)', command: 'ghostcoder.writeTest', arguments: [doc.uri, l] }));
+      for (const c of casesIn(doc)) {
+        if (!hasTestBelow(doc, c.endLine)) {
+          lenses.push(new vscode.CodeLens(new vscode.Range(c.startLine, 0, c.startLine, 0), { title: '✨ Write this test (Ctrl+Alt+G)', command: 'ghostcoder.writeTest', arguments: [doc.uri, c.startLine] }));
         }
       }
       const n = findTodos(text).length;
@@ -698,6 +817,7 @@ async function busy(fn) {
 }
 
 async function stopEverything() {
+  stopRequested = true;
   let what = [];
   if (currentRequest) { currentRequest.abort(); currentRequest = null; what.push('code generation'); }
   await stopAll().then(() => what.push('browser capture')).catch(() => {});
@@ -928,6 +1048,8 @@ function activate(context) {
     vscode.commands.registerCommand('ghostcoder.writeTest', (uri, line) => busy(() => writeTest(uri, line))),
     vscode.commands.registerCommand('ghostcoder.fixTestStructure', () => fixTestStructure()),
     vscode.commands.registerCommand('ghostcoder.rebuildFromSteps', (uri, line) => rebuildFromSteps(uri, line)),
+    vscode.commands.registerCommand('ghostcoder.writeTestFromSelection', () => busy(() => writeTestFromSelection())),
+    vscode.commands.registerCommand('ghostcoder.importTestCases', (uri) => busy(() => importTestCases(uri))),
     vscode.commands.registerCommand('ghostcoder.fixStartUrl', () => fixStartUrl(context, null, log)),
 
     vscode.workspace.onDidSaveTextDocument((d) => {

@@ -30,6 +30,13 @@ Click **✨ Write this test** above the comment (or press **Ctrl+Alt+G**). It wo
    - a final check is added when one is missing.
 2. **Write.** The code is generated from those steps without the model: one `test.step` per step, so it's always valid. Elements the project already knows get their real locators; the rest get `TODO` locators.
 
+**Ways to give a test case** (all work with ✨ Write this test):
+- `// TC-104: title`, `// TC: title`, `// Test: title`, `// Scenario: title`, `// SPRIN-2046: title`
+- several comment lines: a title plus numbered steps (`// 1. Click the login button`, `// Expected: …`), or Given / When / Then. Clearly written steps are read directly, with no model and no waiting.
+- a block comment `/* TC-7: … */`
+- **select any text** (a manual test case from Excel or Jira) → right-click → **Write Test from Selection**
+- **a whole sheet**: right-click an `.xlsx` or `.csv` → **Import Manual Test Cases**. This gives one test per row and reads columns such as TC ID, Title/Summary, Preconditions, Steps, Test Data and Expected Result.
+
 The steps are kept above the test as the plain-English test case. If something is off, edit the **Steps / Expected result** lines in plain English and click **↻ Rebuild from steps**. The code is regenerated, and locators that are already resolved are kept. Examples of lines it understands:
 `Enter "standard_user" in the username input` · `Click the third product add to cart button` · `Verify the cart badge shows "2"` · `Verify the page URL contains "inventory"`
 
