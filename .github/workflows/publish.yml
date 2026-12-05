@@ -5,6 +5,12 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      target:
+        description: 'Where to publish'
+        type: choice
+        options: [all, marketplace, openvsx]
+        default: all
 
 jobs:
   publish:
@@ -15,8 +21,8 @@ jobs:
       contents: write   # attach the .vsix to the GitHub release
       id-token: write   # Trusted Publishing to the VS Code Marketplace (no token stored)
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
       - run: npm install --no-save playwright@1
@@ -26,14 +32,17 @@ jobs:
       - name: Package with vsce
         run: npx --yes @vscode/vsce@latest package --no-dependencies -o ghostcoder.vsix
       - name: Publish to VS Code Marketplace (Trusted Publishing)
+        if: ${{ github.event.inputs.target != 'openvsx' }}
         run: npx --yes @vscode/vsce@latest publish --oidc --no-dependencies --packagePath ghostcoder.vsix
       - name: Publish to Open VSX (Cursor, Windsurf, VSCodium)
-        if: ${{ env.OVSX_PAT != '' }}
+        if: ${{ env.OVSX_PAT != '' && github.event.inputs.target != 'marketplace' }}
+        continue-on-error: true
         run: |
           PUBLISHER=$(node -p "require('./package.json').publisher")
           npx --yes ovsx@latest create-namespace "$PUBLISHER" -p "$OVSX_PAT" || true
           npx --yes ovsx@latest publish ghostcoder.vsix -p "$OVSX_PAT"
       - name: GitHub release with the .vsix
+        if: ${{ github.event.inputs.target != 'openvsx' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
