@@ -11,6 +11,7 @@ const { guardTestCode, fixShape, tidyTest } = require('./lib/guard');
 const { findTodos } = require('./lib/match');
 const { resolveLocators, capturePageObject, knownStartUrl, needsStartUrl, fixStartUrl, readBaseUrl, stopAll, firstGoto } = require('./lib/resolve');
 const pom = require('./lib/pom');
+const planner = require('./lib/plan');
 const { createExcelData, needsExcelSetup } = require('./lib/excel-command');
 
 let statusItem;
@@ -302,6 +303,12 @@ async function writeTest(uri, line) {
     return vscode.window.showInformationMessage('GhostCoder: put the cursor on a comment like  // TC-104: login fails with wrong password  and try again.');
   }
   const title = doc.lineAt(line).text.trim();
+  // 1) Understand the test case first (plan), then write the code from the plan.
+  if (cfg().get('planFirst') !== false) {
+    const done = await writeTestFromPlan(doc, line, title);
+    if (done) return;
+    log('  plan step did not work — writing the test directly instead');
+  }
   // Generate on a fresh empty line under the comment (models then start new code instead of continuing the comment).
   if (line + 1 >= doc.lineCount || doc.lineAt(line + 1).text.trim() !== '') {
     const e0 = new vscode.WorkspaceEdit();
@@ -335,6 +342,112 @@ async function writeTest(uri, line) {
   const last = Math.min(doc.lineCount - 1, line + text.split('\n').length + 20);
   ed.revealRange(new vscode.Range(line, 0, last, 0), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   log(`  inserted ${text.split('\n').length - 1} line(s) below "${title}"`);
+}
+
+// ---------- plan-first test writing ----------
+
+function knownTargets(doc) {
+  const t = extContext.workspaceState.get('ghostcoder.targets') || {};
+  return t;
+}
+
+// Returns true when the test was written (false → caller falls back to direct generation).
+async function writeTestFromPlan(doc, line, commentLine) {
+  const m = commentLine.match(/^\s*\/\/\s*((?:TC|[A-Z][A-Z0-9]+)[-_ ]?\d*)\s*[:\-–]\s*(.+?)\s*$/);
+  if (!m) return false;
+  const id = m[1].replace(/\s/g, '-');
+  const tcText = m[2];
+  const root = wsFolder(doc) && wsFolder(doc).uri.fsPath;
+  const base = readBaseUrl(root);
+  const startUrl = base ? '' : knownStartUrl(extContext, doc);
+  const targets = knownTargets(doc);
+  const prompt = planner.planPrompt(tcText, { startUrl: startUrl || (base ? '/' : ''), knownTargets: Object.keys(targets) });
+  const opts = { ...(await providerOpts()), json: true };
+
+  log(`→ plan     ${id}: "${tcText}" model=${opts.provider === 'openai' ? opts.apiModel : opts.model}`);
+  if (currentRequest) currentRequest.abort();
+  const t0 = Date.now();
+  const res = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: `GhostCoder: understanding ${id}…`, cancellable: true },
+    async (p, token) => {
+      p.report({ message: 'turning the test case into steps' });
+      const req = providers.complete(opts, prompt, '');
+      currentRequest = req;
+      setStatus('loading');
+      const tick = setInterval(() => p.report({ message: `turning the test case into steps · ${Math.round((Date.now() - t0) / 1000)}s` }), 1000);
+      const limit = setTimeout(() => req.abort(), (cfg().get('writeTestTimeoutSec') || 180) * 1000);
+      const sub = token && typeof token.onCancellationRequested === 'function' ? token.onCancellationRequested(() => req.abort()) : null;
+      try { return { raw: await req.promise }; } catch (e) { return { error: e }; } finally {
+        clearInterval(tick); clearTimeout(limit); if (sub) sub.dispose();
+        if (currentRequest === req) currentRequest = null;
+        setStatus('idle');
+      }
+    }
+  );
+  if (res.error) {
+    if (/aborted/.test(res.error.message)) { log('  plan stopped'); return true; } // stopped by the user: do nothing more
+    log('✖ plan error: ' + res.error.message);
+    return false;
+  }
+  const plan = planner.normalize(res.raw, tcText, { startUrl: startUrl || (base ? '/' : '') });
+  if (!plan || plan.steps.length < 2) { log('  the model\'s plan could not be read: ' + String(res.raw).slice(0, 200)); return false; }
+  log(`← plan in ${((Date.now() - t0) / 1000).toFixed(1)}s: ${plan.steps.length} steps${plan.notes.length ? ' · checked: ' + plan.notes.join('; ') : ''}`);
+  plan.steps.forEach((st, i) => log(`    ${i + 1}. ${planner.sentence(st)}`));
+
+  if (doc.lineAt(line).text.trim() !== commentLine) { vscode.window.showWarningMessage('GhostCoder: the comment line changed while thinking — try again.'); return true; }
+  const code = planner.toCode(plan, { known: targets });
+  const block = planner.planBlock(plan, { id, mark: tc.MARK });
+  const edit = new vscode.WorkspaceEdit();
+  edit.replace(doc.uri, doc.lineAt(line).range, block + '\n' + code);
+  await vscode.workspace.applyEdit(edit);
+  await afterAccept(doc);
+  const ed = vscode.window.activeTextEditor;
+  if (ed && ed.document === doc && typeof ed.revealRange === 'function') ed.revealRange(new vscode.Range(line, 0, Math.min(doc.lineCount - 1, line + 40), 0));
+  const todos = (code.match(/TODO:/g) || []).length;
+  const a = await vscode.window.showInformationMessage(
+    `GhostCoder: understood ${id} as ${plan.steps.length} steps and wrote the test.` +
+      (plan.notes.length ? ` (Checked: ${plan.notes.join('; ')}.)` : '') +
+      ' The steps are kept above the test — edit them and click "↻ Rebuild from steps" if anything is off.',
+    ...(todos ? ['🔍 Resolve locators now'] : [])
+  );
+  if (a) await vscode.commands.executeCommand('ghostcoder.resolveLocators');
+  return true;
+}
+
+// The edited plain-English steps above a test → regenerate its code (resolved locators are kept).
+async function rebuildFromSteps(uri, testLine) {
+  const editor = vscode.window.activeTextEditor;
+  let doc = editor && editor.document;
+  if (uri) doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString()) || doc;
+  if (!doc) return;
+  const crlf = /\r\n/.test(doc.getText());
+  const text = doc.getText().replace(/\r\n/g, '\n');
+  const tests = tc.parseTests(text);
+  const lineOf = (i) => text.slice(0, i).split('\n').length - 1;
+  let t = tests.find((x) => lineOf(x.lineStart) === testLine);
+  if (!t && editor) { const cur = editor.selection.active.line; t = [...tests].reverse().find((x) => lineOf(x.lineStart) <= cur) || tests[0]; }
+  if (!t || !t.existing) return vscode.window.showInformationMessage('GhostCoder: no plain-English steps above this test to rebuild from.');
+  const plan = planner.planFromBlock(t.existing.raw, t.title);
+  if (plan.steps.length < 1) return vscode.window.showWarningMessage('GhostCoder: could not read any steps in the block above the test.');
+  // keep locators already in the test: step name → target → locator used inside that step
+  const known = { ...knownTargets(doc) };
+  for (const sm of t.body.matchAll(/test\.step\(\s*(['"`])(.*?)\1\s*,\s*async\s*\(\s*\)\s*=>\s*\{([\s\S]*?)\}\s*\)/g)) {
+    const st = planner.parseSentence(sm[2]);
+    const loc = (sm[3].match(/page\.((?:getBy\w+|locator)\((?!\s*['"`]TODO:)(?:[^()]|\([^()]*\))*\)(?:\.(?:filter|first|last|nth)\((?:[^()]|\([^()]*\))*\))*)/) || [])[1];
+    if (st && st.target && loc) known[st.target] = loc;
+  }
+  const code = planner.toCode(plan, { known, indent: t.indent });
+  // replace from the test(...) line to the end of the call ");"
+  let end = text.indexOf(')', t.bodyEnd) + 1;
+  if (text[end] === ';') end++;
+  let out = text.slice(0, t.lineStart) + code + text.slice(end);
+  if (crlf) out = out.replace(/\n/g, '\r\n');
+  await applyMinimal(doc, out);
+  await afterAccept(doc);
+  const msg = `GhostCoder: rebuilt "${t.title}" from ${plan.steps.length} steps.` + (plan.failed.length ? ` Not understood (left out): ${plan.failed.join(' | ')}` : '');
+  log('  ' + msg.replace(/^GhostCoder: /, ''));
+  if (plan.failed.length) vscode.window.showWarningMessage(msg + ' — write those lines like "Click the login button" or "Verify the cart badge shows "2"".');
+  else vscode.window.showInformationMessage(msg);
 }
 
 // Repairs tests that are already in the file (written by an older version or by another tool).
@@ -530,6 +643,13 @@ const codeLens = {
       if (needsStartUrl(doc)) lenses.push(new vscode.CodeLens(top, { title: '🌐 Fix start URL', command: 'ghostcoder.fixStartUrl' }));
       if (needsShapeFix(text)) lenses.push(new vscode.CodeLens(top, { title: '🩹 Fix test structure', command: 'ghostcoder.fixTestStructure' }));
       if (needsExcelSetup(doc)) lenses.push(new vscode.CodeLens(top, { title: '📊 Create Excel data + reader', command: 'ghostcoder.createExcelData' }));
+      const lfText = text.replace(/\r\n/g, '\n');
+      for (const t of tc.parseTests(lfText)) {
+        if (t.existing && t.existing.raw.includes(tc.MARK) && /Steps:/.test(t.existing.raw)) {
+          const ln = lfText.slice(0, t.lineStart).split('\n').length - 1;
+          lenses.push(new vscode.CodeLens(new vscode.Range(ln, 0, ln, 0), { title: '↻ Rebuild from steps', command: 'ghostcoder.rebuildFromSteps', arguments: [doc.uri, ln] }));
+        }
+      }
       if (tc.parseTests(text).length) {
         lenses.push(new vscode.CodeLens(top, { title: '📝 Plain-English test cases', command: 'ghostcoder.addTestCases' }));
         lenses.push(new vscode.CodeLens(top, { title: '📤 Export to Excel/Markdown', command: 'ghostcoder.exportTestCases' }));
@@ -807,6 +927,7 @@ function activate(context) {
     }),
     vscode.commands.registerCommand('ghostcoder.writeTest', (uri, line) => busy(() => writeTest(uri, line))),
     vscode.commands.registerCommand('ghostcoder.fixTestStructure', () => fixTestStructure()),
+    vscode.commands.registerCommand('ghostcoder.rebuildFromSteps', (uri, line) => rebuildFromSteps(uri, line)),
     vscode.commands.registerCommand('ghostcoder.fixStartUrl', () => fixStartUrl(context, null, log)),
 
     vscode.workspace.onDidSaveTextDocument((d) => {

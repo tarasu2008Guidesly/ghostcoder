@@ -20,9 +20,18 @@ It covers six things:
 ## Daily flow
 
 ```ts
-// TC-104: login fails with wrong password
+// TC-104: login PASS with correct username and password and click on two products and add to cart
 ```
-Click **✨ Write this test** above the comment, or press **Ctrl+Alt+G**. The test is written straight into the file, with a progress pop-up while it works. This is the most reliable way to get a whole test.
+Click **✨ Write this test** above the comment (or press **Ctrl+Alt+G**). It works in two stages:
+
+1. **Understand.** The model turns the test case into a list of steps (JSON). GhostCoder then checks that list:
+   - "two products" really becomes two separate product steps,
+   - steps the test case didn't ask for (sorting, error checks, closing the browser) are removed,
+   - a final check is added when one is missing.
+2. **Write.** The code is generated from those steps without the model: one `test.step` per step, so it's always valid. Elements the project already knows get their real locators; the rest get `TODO` locators.
+
+The steps are kept above the test as the plain-English test case. If something is off, edit the **Steps / Expected result** lines in plain English and click **↻ Rebuild from steps**. The code is regenerated, and locators that are already resolved are kept. Examples of lines it understands:
+`Enter "standard_user" in the username input` · `Click the third product add to cart button` · `Verify the cart badge shows "2"` · `Verify the page URL contains "inventory"`
 
 You can also press Enter and wait for grey text, then press **Tab**. Keep the cursor still while the ✨ Ghost icon spins: clicking or typing makes VS Code drop the suggestion. If that happens, GhostCoder keeps the answer; put the cursor back and press `Alt+\`.
 
