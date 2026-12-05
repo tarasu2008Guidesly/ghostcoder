@@ -73,6 +73,15 @@ Then click **📊 Create Excel data + reader**. GhostCoder creates:
 
 If you're starting from nothing, run **GhostCoder: Create Excel Test Data + Reader Utility**. Enter the file name, sheet name and columns, and it also inserts an example data-driven test. Existing files are never overwritten.
 
+## Run and heal
+
+Above every test there's **▶ Run**, and **▶ Run all** at the top of the file. GhostCoder runs Playwright and shows **✅ passed 0.3s** or **❌ the reason** right above the test.
+
+When a test fails, click **🩺 Heal**:
+- **Locator problems** (element not found, a leftover `TODO`, filling something that isn't an input, two matches): GhostCoder replays the test in the browser, repairs the locators, and runs it again.
+- **Wrong start address**: the start URL is fixed.
+- **Different text on the page**: GhostCoder shows what the page displays versus what the test expects, because that can be a real bug. It changes the test only if you click **Update expected value**.
+
 ## Stop
 
 While GhostCoder is working, the status bar shows **⏹ Stop** (or press **Ctrl+Alt+S**, or run **GhostCoder: Stop**). It stops the model and closes the capture browser immediately. The **Cancel** button on progress pop-ups does the same.

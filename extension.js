@@ -14,6 +14,7 @@ const pom = require('./lib/pom');
 const planner = require('./lib/plan');
 const tcin = require('./lib/tcinput');
 const { readSheets } = require('./lib/xlsxread');
+const runner = require('./lib/runner');
 const { createExcelData, needsExcelSetup } = require('./lib/excel-command');
 
 let statusItem;
@@ -60,6 +61,8 @@ async function providerOpts() {
 }
 
 let busyCount = 0;
+let poEls = null;
+let afterResolve = null;
 let stopRequested = false;
 function setStatus(state) {
   if (!statusItem) return;
@@ -762,6 +765,18 @@ const codeLens = {
       if (needsStartUrl(doc)) lenses.push(new vscode.CodeLens(top, { title: '🌐 Fix start URL', command: 'ghostcoder.fixStartUrl' }));
       if (needsShapeFix(text)) lenses.push(new vscode.CodeLens(top, { title: '🩹 Fix test structure', command: 'ghostcoder.fixTestStructure' }));
       if (needsExcelSetup(doc)) lenses.push(new vscode.CodeLens(top, { title: '📊 Create Excel data + reader', command: 'ghostcoder.createExcelData' }));
+      const runs = lastRun.get(doc.fileName) || new Map();
+      const tl = testLines(doc);
+      if (tl.length) lenses.push(new vscode.CodeLens(top, { title: `▶ Run all (${tl.length})`, command: 'ghostcoder.runFile', arguments: [doc.uri] }));
+      for (const t of tl) {
+        const r = runs.get(t.line);
+        const at = new vscode.Range(t.line, 0, t.line, 0);
+        if (r && r.status === 'passed') lenses.push(new vscode.CodeLens(at, { title: `✅ passed ${(r.durationMs / 1000).toFixed(1)}s · ▶ Run`, command: 'ghostcoder.runTest', arguments: [doc.uri, t.line] }));
+        else if (r && r.status === 'failed') {
+          lenses.push(new vscode.CodeLens(at, { title: `❌ ${r.error ? r.error.short.slice(0, 60) : 'failed'}`, command: 'ghostcoder.runTest', arguments: [doc.uri, t.line] }));
+          lenses.push(new vscode.CodeLens(at, { title: '🩺 Heal', command: 'ghostcoder.healTest', arguments: [doc.uri, t.line] }));
+        } else lenses.push(new vscode.CodeLens(at, { title: '▶ Run', command: 'ghostcoder.runTest', arguments: [doc.uri, t.line] }));
+      }
       const lfText = text.replace(/\r\n/g, '\n');
       for (const t of tc.parseTests(lfText)) {
         if (t.existing && t.existing.raw.includes(tc.MARK) && /Steps:/.test(t.existing.raw)) {
@@ -821,6 +836,7 @@ async function stopEverything() {
   let what = [];
   if (currentRequest) { currentRequest.abort(); currentRequest = null; what.push('code generation'); }
   await stopAll().then(() => what.push('browser capture')).catch(() => {});
+  runner.stop();
   busyCount = 0;
   setStatus('idle');
   log('⏹ stopped by you (' + (what.join(', ') || 'nothing was running') + ')');
@@ -894,6 +910,107 @@ async function convertToPom(context, poEls, afterResolve) {
     'Open page file'
   );
   if (a) for (const f of result.files) await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(f.file), { preview: false, viewColumn: vscode.ViewColumn.Beside });
+}
+
+// ---------- run & heal ----------
+
+function docFor(uri) {
+  if (uri) { const d = vscode.workspace.textDocuments.find((x) => x.uri.toString() === uri.toString()); if (d) return d; }
+  return vscode.window.activeTextEditor && vscode.window.activeTextEditor.document;
+}
+
+const lastRun = new Map(); // file → Map(line0 → result)
+
+function testLines(doc) {
+  const text = doc.getText().replace(/\r\n/g, '\n');
+  return tc.parseTests(text).map((t) => ({ line: text.slice(0, t.lineStart).split('\n').length - 1, title: t.title, t }));
+}
+
+async function runTests(doc, line0) {
+  const root = wsFolder(doc) ? wsFolder(doc).uri.fsPath : path.dirname(doc.fileName);
+  if (doc.isDirty && typeof doc.save === 'function') await doc.save();
+  else if (fs.existsSync(path.dirname(doc.fileName))) { try { fs.writeFileSync(doc.fileName, doc.getText(), 'utf8'); } catch { /* read-only */ } }
+  const rel = path.relative(root, doc.fileName).replace(/\\/g, '/');
+  const target = line0 === undefined ? rel : `${rel}:${line0 + 1}`;
+  logChannel.show(true);
+  log(`▶ run: npx playwright test ${target}`);
+  const res = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: `GhostCoder: running ${line0 === undefined ? path.basename(doc.fileName) : 'test'}…`, cancellable: true },
+    (p, token) => {
+      if (token && typeof token.onCancellationRequested === 'function') token.onCancellationRequested(() => runner.stop());
+      return runner.run({ root, targets: [target], onLog: (l) => log('  ' + l.slice(0, 300)) });
+    }
+  );
+  if (res.setupProblem || (!res.results.length && !res.ok)) {
+    log(res.output.slice(-1500));
+    vscode.window.showErrorMessage('GhostCoder: could not run Playwright. ' + (res.setupProblem || 'See View → Output → GhostCoder.'));
+    return null;
+  }
+  const map = lastRun.get(doc.fileName) || new Map();
+  for (const r of res.results) {
+    if (path.resolve(r.file) !== path.resolve(doc.fileName)) continue;
+    map.set(r.line - 1, r);
+    log(`  ${r.status === 'passed' ? '✅' : r.status === 'skipped' ? '⏭' : '❌'} ${r.title} (${(r.durationMs / 1000).toFixed(1)}s)${r.error ? ' — ' + r.error.short : ''}`);
+  }
+  lastRun.set(doc.fileName, map);
+  lensEmitter.fire();
+  const failed = res.results.filter((r) => r.status === 'failed');
+  const passed = res.results.filter((r) => r.status === 'passed');
+  if (failed.length) {
+    const a = await vscode.window.showWarningMessage(`GhostCoder: ${passed.length} passed, ${failed.length} failed — ${failed[0].error ? failed[0].error.short : ''}`, '🩺 Heal');
+    if (a) await healTest(doc, failed[0].line - 1);
+  } else vscode.window.setStatusBarMessage(`GhostCoder: ✅ ${passed.length} passed`, 6000);
+  return res;
+}
+
+async function healTest(doc, line0) {
+  if (!doc) return;
+  let r = (lastRun.get(doc.fileName) || new Map()).get(line0);
+  if (!r) {
+    const res = await runTests(doc, line0);
+    r = res && (lastRun.get(doc.fileName) || new Map()).get(line0);
+    if (!r) return;
+  }
+  if (r.status === 'passed') return vscode.window.showInformationMessage('GhostCoder: this test passes — nothing to heal.');
+  const e = r.error || { kind: 'other', short: 'unknown error' };
+  log(`🩺 heal "${r.title}": ${e.kind} — ${e.short}`);
+  // the test can move (a TC block is added above it) — find it again by its title
+  const lineOfTitle = () => { const t = testLines(doc).find((x) => x.title === r.title); return t ? t.line : line0; };
+  if (e.kind === 'todo' || e.kind === 'locator') {
+    // replay the steps in the browser: dummies are resolved, broken locators repaired
+    await busy(() => resolveLocators(extContext, poEls, afterResolve, log, { quiet: true }));
+    const nl = lineOfTitle();
+    const again = await runTests(doc, nl);
+    const now = again && (lastRun.get(doc.fileName) || new Map()).get(nl);
+    if (now && now.status === 'passed') vscode.window.showInformationMessage(`GhostCoder: healed — "${r.title}" passes now.`);
+    return;
+  }
+  if (e.kind === 'navigation') {
+    await fixStartUrl(extContext, doc, log);
+    return runTests(doc, lineOfTitle());
+  }
+  if (e.kind === 'assertion') {
+    const failLine = e.line ? e.line - 1 : -1;
+    const lineText = failLine >= 0 && failLine < doc.lineCount ? doc.lineAt(failLine).text : '';
+    const canUpdate = e.received !== undefined && e.expected !== undefined && /to(HaveText|ContainText|HaveValue)\(\s*(['"`])/.test(lineText) && lineText.includes(e.expected);
+    const msg = `GhostCoder: the page shows "${e.received ?? '?'}" but the test expects "${e.expected ?? '?'}". That can be a real bug in the app — check it before changing the test.`;
+    const a = await vscode.window.showWarningMessage(msg, ...(canUpdate ? ['Update expected value'] : []), 'Show the line');
+    if (a === 'Update expected value') {
+      const edit = new vscode.WorkspaceEdit();
+      const col = lineText.indexOf(e.expected);
+      edit.replace(doc.uri, new vscode.Range(failLine, col, failLine, col + e.expected.length), e.received);
+      await vscode.workspace.applyEdit(edit);
+      log(`  expected value changed to "${e.received}" on line ${failLine + 1}`);
+      return runTests(doc, lineOfTitle());
+    }
+    if (a === 'Show the line' && failLine >= 0) {
+      const ed = await vscode.window.showTextDocument(doc);
+      if (ed && ed.revealRange) ed.revealRange(new vscode.Range(failLine, 0, failLine, 0));
+    }
+    return;
+  }
+  vscode.window.showWarningMessage(`GhostCoder: can't heal this automatically — ${e.short}. Details are in View → Output → GhostCoder.`);
+  log(e.message.slice(0, 2000));
 }
 
 // ---------- diagnose ----------
@@ -1001,8 +1118,8 @@ function activate(context) {
   statusItem.show();
   setStatus('idle');
 
-  const poEls = async () => ctxEngine.poElements(await pageObjects());
-  const afterResolve = async (doc) => {
+  poEls = async () => ctxEngine.poElements(await pageObjects());
+  afterResolve = async (doc) => {
     poIndex.at = 0;
     if (cfg().get('autoTestCases')) await addTestCases(doc, { quiet: true });
     lensEmitter.fire();
@@ -1048,6 +1165,9 @@ function activate(context) {
     vscode.commands.registerCommand('ghostcoder.writeTest', (uri, line) => busy(() => writeTest(uri, line))),
     vscode.commands.registerCommand('ghostcoder.fixTestStructure', () => fixTestStructure()),
     vscode.commands.registerCommand('ghostcoder.rebuildFromSteps', (uri, line) => rebuildFromSteps(uri, line)),
+    vscode.commands.registerCommand('ghostcoder.runTest', (uri, line) => busy(async () => runTests(docFor(uri), line))),
+    vscode.commands.registerCommand('ghostcoder.runFile', (uri) => busy(async () => runTests(docFor(uri)))),
+    vscode.commands.registerCommand('ghostcoder.healTest', (uri, line) => busy(async () => healTest(docFor(uri), line))),
     vscode.commands.registerCommand('ghostcoder.writeTestFromSelection', () => busy(() => writeTestFromSelection())),
     vscode.commands.registerCommand('ghostcoder.importTestCases', (uri) => busy(() => importTestCases(uri))),
     vscode.commands.registerCommand('ghostcoder.fixStartUrl', () => fixStartUrl(context, null, log)),

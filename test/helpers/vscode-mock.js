@@ -88,7 +88,11 @@ function createVscode(config = {}) {
         for (const b of btns) if (vscode.answers.buttons[b]) return b;
         return undefined;
       },
-      showWarningMessage: async (m) => { messages.push('WARN ' + m); },
+      showWarningMessage: async (m, ...rest) => {
+        messages.push('WARN ' + m);
+        for (const b of rest.filter((x) => typeof x === 'string')) if (vscode.answers.buttons[b]) return b;
+        return undefined;
+      },
       showErrorMessage: async (m) => { messages.push('ERR ' + m); },
       setStatusBarMessage: (m) => messages.push('STATUS ' + m),
       showInputBox: async () => vscode.answers.inputBox,

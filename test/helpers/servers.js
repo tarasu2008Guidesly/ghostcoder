@@ -59,4 +59,24 @@ function playwrightAvailable() {
   return pw;
 }
 
-module.exports = { startSite, startFakeOllama, playwrightAvailable };
+// A throw-away Playwright project that uses the Playwright installed for the tests.
+function makePwProject(root) {
+  const { loadPlaywright } = require('../../lib/capture');
+  const pwInfo = loadPlaywright(path.join(__dirname, '..', '..'));
+  if (!pwInfo) return false;
+  let pwDir = pwInfo.from;
+  while (pwDir !== path.dirname(pwDir) && !fs.existsSync(path.join(pwDir, 'package.json'))) pwDir = path.dirname(pwDir);
+  if (path.basename(pwDir) === 'playwright-core') pwDir = path.join(path.dirname(pwDir), 'playwright');
+  const coreDir = path.join(path.dirname(pwDir), 'playwright-core');
+  const nm = path.join(root, 'node_modules');
+  fs.mkdirSync(path.join(nm, '@playwright', 'test'), { recursive: true });
+  try { fs.symlinkSync(pwDir, path.join(nm, 'playwright'), 'junction'); } catch { /* exists */ }
+  try { fs.symlinkSync(coreDir, path.join(nm, 'playwright-core'), 'junction'); } catch { /* exists */ }
+  fs.writeFileSync(path.join(nm, '@playwright', 'test', 'package.json'), JSON.stringify({ name: '@playwright/test', version: '0.0.0', main: 'index.js' }));
+  fs.writeFileSync(path.join(nm, '@playwright', 'test', 'index.js'), "module.exports = require('playwright/test');");
+  fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'pw', private: true }));
+  fs.writeFileSync(path.join(root, 'playwright.config.js'), "module.exports = { testDir: './tests', use: { headless: true } };");
+  return true;
+}
+
+module.exports = { startSite, startFakeOllama, playwrightAvailable, makePwProject };
