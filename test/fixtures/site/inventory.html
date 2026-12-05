@@ -1,0 +1,23 @@
+<!doctype html><html><head><title>Swag Labs</title></head><body>
+<div id="page_wrapper"><div id="contents_wrapper">
+ <div class="primary_header" data-test="primary-header"><div class="header_label"><div class="app_logo">Swag Labs</div></div>
+  <div id="shopping_cart_container"><a class="shopping_cart_link" data-test="shopping-cart-link" aria-label="Cart, empty" href="#"></a></div></div>
+ <div class="header_secondary_container" data-test="secondary-header">
+  <span class="title" data-test="title">Products</span>
+  <div class="right_component"><span class="select_container"><span class="active_option" data-test="active-option">Name (A to Z)</span>
+   <select class="product_sort_container" data-test="product-sort-container" aria-label="Sort products"><option>Name (A to Z)</option><option>Name (Z to A)</option></select></span></div>
+ </div>
+ <div id="inventory_container" class="inventory_container" data-test="inventory-container" role="main"><div class="inventory_list" data-test="inventory-list">
+  <div class="inventory_item" data-test="inventory-item"><a href="#" id="item_4_title_link" data-test="item-4-title-link"><div class="inventory_item_name" data-test="inventory-item-name">Sauce Labs Backpack</div></a><div class="inventory_item_price" data-test="inventory-item-price">$29.99</div><button class="btn" data-test="add-to-cart-sauce-labs-backpack" id="add-to-cart-sauce-labs-backpack">Add to cart</button></div>
+  <div class="inventory_item" data-test="inventory-item"><a href="#" id="item_0_title_link" data-test="item-0-title-link"><div class="inventory_item_name" data-test="inventory-item-name">Sauce Labs Bike Light</div></a><div class="inventory_item_price" data-test="inventory-item-price">$9.99</div><button class="btn" data-test="add-to-cart-sauce-labs-bike-light" id="add-to-cart-sauce-labs-bike-light">Add to cart</button></div>
+  <div class="inventory_item" data-test="inventory-item"><a href="#" id="item_1_title_link" data-test="item-1-title-link"><div class="inventory_item_name" data-test="inventory-item-name">Sauce Labs Bolt T-Shirt</div></a><div class="inventory_item_price" data-test="inventory-item-price">$15.99</div><button class="btn" data-test="add-to-cart-sauce-labs-bolt-t-shirt" id="add-to-cart-sauce-labs-bolt-t-shirt">Add to cart</button></div>
+ </div></div>
+</div></div>
+<script>
+let n = 0;
+document.querySelectorAll('button.btn').forEach((b) => b.addEventListener('click', () => {
+  if (b.textContent === 'Add to cart') { b.textContent = 'Remove'; b.dataset.test = b.dataset.test.replace('add-to-cart', 'remove'); n++; } else { b.textContent = 'Add to cart'; b.dataset.test = b.dataset.test.replace('remove', 'add-to-cart'); n--; }
+  const link = document.querySelector('[data-test="shopping-cart-link"]');
+  link.innerHTML = n ? '<span class="shopping_cart_badge" data-test="shopping-cart-badge">' + n + '</span>' : '';
+}));
+</script></body></html>

@@ -1,0 +1,12 @@
+<!doctype html><html><head><title>Login</title></head><body>
+<h1>Welcome back</h1>
+<form id="f" novalidate onsubmit="event.preventDefault(); const e=document.getElementById('err'); if(!document.getElementById('email-input-83921').value){e.hidden=false}">
+  <label for="email-input-83921">Email address</label>
+  <input id="email-input-83921" type="email" name="email" required>
+  <label for="pw">Password</label>
+  <input id="pw" type="password" name="password" minlength="8" required>
+  <label><input type="checkbox" name="remember"> Remember me</label>
+  <button type="submit" data-testid="login-submit">Sign in</button>
+  <a href="/forgot">Forgot password?</a>
+  <div id="err" role="alert" hidden>Please enter your email</div>
+</form></body></html>

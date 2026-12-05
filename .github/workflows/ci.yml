@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Playwright is only needed for the browser tests (the extension uses the user's own Playwright)
+      - run: npm install --no-save playwright@1
+      - run: npx playwright install --with-deps chromium
+      - name: Unit + flow + browser tests
+        run: npm test
+      - name: Build the .vsix
+        run: bash packaging/build-vsix.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostcoder-vsix
+          path: "*.vsix"

@@ -3,3 +3,5 @@ node_modules/
 .vscode-test/
 out/
 .DS_Store
+test-results/
+playwright-report/

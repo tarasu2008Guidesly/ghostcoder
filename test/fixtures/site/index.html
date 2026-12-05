@@ -1,0 +1,29 @@
+<!doctype html><html><head><title>Swag Labs</title></head><body>
+<div id="root"><div class="login_container">
+  <div class="login_logo">Swag Labs</div>
+  <div class="login_wrapper" role="main" data-test="login-container">
+    <div class="login_wrapper-inner"><div id="login_button_container" class="form_column"><div class="login-box">
+      <form id="f">
+        <div class="form_group"><input class="input_error form_input" placeholder="Username" type="text" data-test="username" id="user-name" name="user-name" autocorrect="off" autocapitalize="none" value=""></div>
+        <div class="form_group"><input class="input_error form_input" placeholder="Password" type="password" data-test="password" id="password" name="password" autocorrect="off" autocapitalize="none" value=""></div>
+        <div class="error-message-container" id="errc"></div>
+        <input type="submit" class="submit-button btn_action" data-test="login-button" id="login-button" name="login-button" value="Login">
+      </form>
+    </div></div></div>
+    <div class="login_credentials_wrap" data-test="login-credentials-container"><div class="login_credentials_wrap-inner">
+      <div id="login_credentials" class="login_credentials" data-test="login-credentials"><h4>Accepted usernames are:</h4>standard_user<br>locked_out_user<br>problem_user<br>performance_glitch_user<br>error_user<br>visual_user<br></div>
+      <div class="login_password" data-test="login-password"><h4>Password for all users:</h4>secret_sauce</div>
+    </div></div>
+  </div>
+</div></div>
+<script>
+document.getElementById('f').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const u = document.getElementById('user-name').value, p = document.getElementById('password').value;
+  if (u === 'standard_user' && p === 'secret_sauce') { location.href = '/inventory.html'; return; }
+  const c = document.getElementById('errc'); c.className = 'error-message-container error';
+  const msg = !u ? 'Epic sadface: Username is required' : !p ? 'Epic sadface: Password is required' : (u === 'locked_out_user' && p === 'secret_sauce') ? 'Epic sadface: Sorry, this user has been locked out.' : 'Epic sadface: Username and password do not match any user in this service';
+  c.innerHTML = '<h3 data-test="error"><button class="error-button" data-test="error-button"><svg width="10" height="10"></svg></button>' + msg + '</h3>';
+  document.getElementById('user-name').classList.add('error'); document.getElementById('password').classList.add('error');
+});
+</script></body></html>
