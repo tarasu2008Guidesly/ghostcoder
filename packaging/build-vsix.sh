@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Builds ghostcoder-local-<version>.vsix without any npm packages (plain zip).
+# Builds ghostcoder-<version>.vsix without any npm packages (plain zip).
 # Usage: bash packaging/build-vsix.sh   (run from the repo root)
 set -e
 VERSION=$(node -p "require('./package.json').version")
-OUT="ghostcoder-local-$VERSION.vsix"
+OUT="ghostcoder-$VERSION.vsix"
 TMP=$(mktemp -d)
 mkdir -p "$TMP/extension/lib" "$TMP/extension/media" "$TMP/extension/bin"
 cp package.json extension.js README.md LICENSE.txt "$TMP/extension/"

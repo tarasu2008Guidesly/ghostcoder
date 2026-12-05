@@ -1394,7 +1394,7 @@ async function diagnose() {
   const L = (m) => logChannel.appendLine(m);
   L('');
   L('================ GhostCoder diagnosis ================');
-  const me = vscode.extensions.getExtension('thennarasu.ghostcoder-local');
+  const me = (vscode.extensions.getExtension('ghostcoder-qa.ghostcoder') || vscode.extensions.getExtension('thennarasu.ghostcoder-local'));
   L(`GhostCoder version: ${me ? me.packageJSON.version : '?'}   enabled: ${cfg().get('enabled')}`);
   const ed = vscode.window.activeTextEditor;
   if (ed) {
@@ -1411,7 +1411,7 @@ async function diagnose() {
 
   const others = vscode.extensions.all.filter((e) => {
     const id = e.id.toLowerCase();
-    if (id === 'thennarasu.ghostcoder-local') return false;
+    if (id === 'ghostcoder-qa.ghostcoder' || id === 'thennarasu.ghostcoder-local') return false;
     const cats = (e.packageJSON.categories || []).map((c) => String(c).toLowerCase());
     if (['anthropic.claude-code', 'typescriptteam.jsts-chat-features'].includes(id)) return false; // chat tools, no ghost text
     return KNOWN_AI.includes(id) || cats.includes('ai') || (cats.includes('machine learning') && !e.packageJSON.isBuiltin);

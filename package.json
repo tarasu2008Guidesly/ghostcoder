@@ -1,9 +1,9 @@
 {
-  "name": "ghostcoder-local",
+  "name": "ghostcoder",
   "displayName": "GhostCoder for QA",
   "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API.",
   "version": "1.0.0",
-  "publisher": "thennarasu",
+  "publisher": "ghostcoder-qa",
   "author": {
     "name": "Thennarasu Dinamani",
     "email": "tarasu2008@gmail.com"
@@ -17,10 +17,10 @@
     "vscode": "^1.80.0"
   },
   "categories": [
-    "Programming Languages",
-    "Machine Learning",
     "Testing",
-    "Other"
+    "AI",
+    "Machine Learning",
+    "Programming Languages"
   ],
   "keywords": [
     "ai",
@@ -33,7 +33,11 @@
     "page object",
     "test cases",
     "excel",
-    "data-driven"
+    "data-driven",
+    "testrail",
+    "xray",
+    "cypress",
+    "selenium"
   ],
   "activationEvents": [
     "onStartupFinished",
@@ -537,5 +541,7 @@
   "galleryBanner": {
     "color": "#0F172A",
     "theme": "dark"
-  }
+  },
+  "pricing": "Free",
+  "homepage": "https://github.com/tarasu2008Guidesly/ghostcoder#readme"
 }
