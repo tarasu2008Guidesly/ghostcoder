@@ -42,7 +42,6 @@ jobs:
           npx --yes ovsx@latest create-namespace "$PUBLISHER" -p "$OVSX_PAT" || true
           npx --yes ovsx@latest publish ghostcoder.vsix -p "$OVSX_PAT"
       - name: GitHub release with the .vsix
-        if: ${{ github.event.inputs.target != 'openvsx' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
