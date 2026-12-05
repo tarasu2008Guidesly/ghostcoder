@@ -1,0 +1,10 @@
+.github/**
+test/**
+packaging/**
+exports/**
+test-cases/**
+node_modules/**
+*.vsix
+.gitignore
+tsconfig*.json
+media/logo-wide.svg
