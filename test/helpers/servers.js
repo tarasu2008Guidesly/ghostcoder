@@ -8,6 +8,16 @@ function startSite() {
   const dir = path.join(__dirname, '..', 'fixtures', 'site');
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
+      if (req.url.startsWith('/api/')) {
+        let b = '';
+        req.on('data', (c) => (b += c));
+        return req.on('end', () => {
+          if (req.url.startsWith('/api/private') && req.headers.authorization !== 'Bearer t0ken') { res.statusCode = 401; return res.end('{"error":"no token"}'); }
+          res.setHeader('Content-Type', 'application/json');
+          res.statusCode = req.method === 'POST' ? 201 : 200;
+          res.end(JSON.stringify({ method: req.method, path: req.url, body: b ? JSON.parse(b) : null }));
+        });
+      }
       const name = (req.url.split('?')[0] === '/' ? '/index.html' : req.url.split('?')[0]).replace(/\.\./g, '');
       const f = path.join(dir, name);
       if (!fs.existsSync(f)) { res.statusCode = 404; return res.end('not found'); }
@@ -21,12 +31,13 @@ function startSite() {
 // handler(body) → { response } | { status, error } | { stream: [chunks], delayMs }
 function startFakeOllama(handler) {
   const state = { calls: [], disconnects: 0 };
+  const api = { state };
   return new Promise((resolve) => {
     const srv = http.createServer((req, res) => {
       let b = '';
       req.on('data', (c) => (b += c));
       req.on('end', () => {
-        if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'm' }] }));
+        if (req.url === '/api/tags') return res.end(JSON.stringify({ models: (api.models || ['m']).map((name) => ({ name })) }));
         const body = b ? JSON.parse(b) : {};
         state.calls.push(body);
         const out = handler(body, state) || { response: '' };
@@ -45,7 +56,7 @@ function startFakeOllama(handler) {
         setTimeout(() => res.end(JSON.stringify({ response: text, done: true })), out.delayMs || 0);
       });
     });
-    srv.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, state, close: () => new Promise((r) => srv.close(r)) }));
+    srv.listen(0, '127.0.0.1', () => resolve(Object.assign(api, { url: `http://127.0.0.1:${srv.address().port}`, close: () => new Promise((r) => srv.close(r)) })));
   });
 }
 

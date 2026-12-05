@@ -1,5 +1,8 @@
 # GhostCoder for QA
 
+> 💬 **Suggestions, ideas or problems?** Email **[tarasu2008@gmail.com](mailto:tarasu2008@gmail.com)** — or open an issue on [GitHub](https://github.com/tarasu2008Guidesly/ghostcoder/issues).
+
+
 GhostCoder is AI ghost text for test automation. It runs on a free local model through Ollama, or on any OpenAI-compatible API.
 
 It covers six things:
@@ -132,3 +135,13 @@ With Ollama, your code never leaves your machine. The browser opens only after y
 - **🧪 More scenarios** CodeLens: adds negative tests (wrong password, each field empty) and boundary tests (256-character input) below a test, each with its own plain-English steps.
 - New plan steps: `Verify the page has no accessibility violations` (axe; needs `npm i -D @axe-core/playwright`, import added automatically) and `Verify the page matches the saved screenshot` (`toHaveScreenshot`).
 - Fix: the spinner / Stop button no longer stays on after the code is written while a GhostCoder message is still open.
+
+## v0.9.0
+- **Login once** — `GhostCoder: Set Up Login Once`: creates `tests/auth.setup.ts` (logs in with `APP_USERNAME` / `APP_PASSWORD` given at run time — never stored), adds a `setup` project to `playwright.config`, keeps `playwright/.auth/` and `.env` out of git, writes an empty `.env.example`, and makes login tests start logged out. The setup file's locators are filled by 🔍 Resolve like any other test.
+- **API tests** — `GhostCoder: Create API Tests`: select a `curl` command (or right-click an OpenAPI/Swagger `.json` / `.yaml` file). One Playwright `request` test per call/operation with sample bodies and the expected status code. Tokens, API keys and `-u user:pass` become `process.env.API_TOKEN` etc. — no secrets in code.
+- **Export** — Excel `.xlsx` (Test Cases + Steps sheets), **TestRail** CSV (template "Test Case (Steps)"), **Xray** CSV (Jira Test Case Importer), or CSV + Markdown.
+- **Setup wizard** — runs on first install (or `GhostCoder: Setup Wizard`): checks Ollama, picks the best coder model, offers a bigger model just for understanding test cases, installs Playwright if missing.
+- In plain-English steps, `Enter "$APP_PASSWORD" in the password input` reads the value from the environment.
+
+## Contact
+Suggestions and feedback are welcome: **[tarasu2008@gmail.com](mailto:tarasu2008@gmail.com)** — Thennarasu Dinamani.

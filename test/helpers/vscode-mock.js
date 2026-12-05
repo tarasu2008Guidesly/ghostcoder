@@ -26,7 +26,12 @@ function createVscode(config = {}) {
       this.text = text; this.version = 1; this.isUntitled = false;
       this.uri = { toString: () => fileName, fsPath: fileName };
     }
-    getText() { return this.text; }
+    getText(r) {
+      if (!r) return this.text;
+      const ls = this.text.split('\n');
+      const off = (p) => ls.slice(0, p.line).reduce((n, l) => n + l.length + 1, 0) + p.character;
+      return this.text.slice(off(r.start), off(r.end));
+    }
     get lineCount() { return this.text.split('\n').length; }
     offsetAt(p) { const ls = this.text.split('\n'); let o = 0; for (let i = 0; i < p.line; i++) o += ls[i].length + 1; return o + p.character; }
     positionAt(o) { const ls = this.text.split('\n'); let l = 0; while (l < ls.length - 1 && o > ls[l].length) { o -= ls[l].length + 1; l++; } return new Position(l, o); }
@@ -51,7 +56,12 @@ function createVscode(config = {}) {
       getConfiguration: () => ({ get: (k) => cfg[k], update: async (k, v) => { cfg[k] = v; } }),
       getWorkspaceFolder: () => ({ uri: { fsPath: vscode.root } }),
       get workspaceFolders() { return [{ uri: { fsPath: vscode.root } }]; },
-      findFiles: async () => [],
+      findFiles: async (glob) => {
+        const out = [];
+        const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { if (e.name === 'node_modules') continue; const f = require('path').join(d, e.name); if (e.isDirectory()) walk(f); else if (/\.(spec|test)\.[cm]?[jt]sx?$/.test(e.name)) out.push({ fsPath: f, toString: () => f }); } };
+        try { if (/spec,test/.test(String(glob))) walk(vscode.root); } catch (_) { /* no folder */ }
+        return out;
+      },
       textDocuments: docs,
       onDidChangeConfiguration: () => ({ dispose() {} }),
       onDidSaveTextDocument: () => ({ dispose() {} }),
@@ -79,6 +89,7 @@ function createVscode(config = {}) {
     window: {
       activeTextEditor: null,
       createOutputChannel: () => ({ appendLine: (m) => messages.push('LOG ' + m), show() {}, dispose() {} }),
+      createTerminal: () => ({ show() {}, sendText(t) { messages.push('TERM ' + t); } }),
       createStatusBarItem: () => (vscode.statusItem = { text: '', show() {}, dispose() {} }),
       showInformationMessage: async (m, ...rest) => {
         const o = rest[0] && typeof rest[0] === 'object' ? rest[0] : {};
@@ -118,6 +129,9 @@ function createVscode(config = {}) {
     CodeLens: class { constructor(r, c) { this.range = r; this.command = c; } },
     EventEmitter: class { constructor() { this.event = () => ({ dispose() {} }); } fire() {} },
     Range, Position, WorkspaceEdit,
+    Selection: class extends Range { constructor(a, b, c, d) { super(a, b, c, d); this.active = this.end; this.anchor = this.start; this.isEmpty = a === c && b === d; } },
+    config: cfg,
+    env: { openExternal: async () => true },
     Uri: { file: (p) => ({ fsPath: p, toString: () => p }) },
     root: '/tmp',
     context: {

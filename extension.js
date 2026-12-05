@@ -13,6 +13,9 @@ const { resolveLocators, capturePageObject, knownStartUrl, needsStartUrl, fixSta
 const pom = require('./lib/pom');
 const planner = require('./lib/plan');
 const imports = require('./lib/imports');
+const exporters = require('./lib/exporters');
+const apiGen = require('./lib/api');
+const authGen = require('./lib/auth');
 const tcin = require('./lib/tcinput');
 const { readSheets } = require('./lib/xlsxread');
 const runner = require('./lib/runner');
@@ -811,19 +814,224 @@ async function exportTestCases() {
     cases.push(...tc.collect(text, rel));
   }
   if (!cases.length) return vscode.window.showWarningMessage('GhostCoder: no tests found to export.');
+  const fmt = await vscode.window.showQuickPick([
+    { label: 'Excel workbook (.xlsx)', description: 'Test Cases + Steps sheets', v: 'xlsx' },
+    { label: 'TestRail CSV', description: 'TestRail → Import Cases → CSV, template "Test Case (Steps)"', v: 'testrail' },
+    { label: 'Xray CSV (Jira)', description: 'Xray → Test Case Importer → CSV', v: 'xray' },
+    { label: 'CSV + Markdown', description: 'plain CSV and a readable .md', v: 'csv' },
+  ], { title: `GhostCoder: export ${cases.length} test case(s) as…` });
+  if (!fmt) return;
   const outDir = root ? path.join(root.uri.fsPath, 'test-cases') : path.dirname(active.fileName);
   fs.mkdirSync(outDir, { recursive: true });
   const base = scope.v === 'file' ? path.basename(active.fileName).replace(/\.(spec|test)?\.?[cm]?[jt]sx?$/, '') : 'all-test-cases';
-  const csv = path.join(outDir, `${base}.csv`);
-  const md = path.join(outDir, `${base}.md`);
-  fs.writeFileSync(csv, tc.toCsv(cases), 'utf8');
-  fs.writeFileSync(md, tc.toMarkdown(cases, `Test cases — ${base}`), 'utf8');
-  const a = await vscode.window.showInformationMessage(
-    `GhostCoder: exported ${cases.length} test case(s) to test-cases/${base}.csv (opens in Excel) and .md`,
-    'Open CSV folder', 'Open Markdown'
-  );
-  if (a === 'Open CSV folder') vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(csv));
-  if (a === 'Open Markdown') vscode.window.showTextDocument(await vscode.workspace.openTextDocument(md));
+  const written = [];
+  const put = (name, data) => { const f = path.join(outDir, name); fs.writeFileSync(f, data, typeof data === 'string' ? 'utf8' : undefined); written.push(f); };
+  if (fmt.v === 'xlsx') put(`${base}.xlsx`, exporters.toXlsx(cases));
+  else if (fmt.v === 'testrail') put(`${base}.testrail.csv`, exporters.toTestRailCsv(cases));
+  else if (fmt.v === 'xray') put(`${base}.xray.csv`, exporters.toXrayCsv(cases));
+  else { put(`${base}.csv`, tc.toCsv(cases)); put(`${base}.md`, tc.toMarkdown(cases, `Test cases — ${base}`)); }
+  log(`  exported ${cases.length} test case(s): ${written.map((f) => path.basename(f)).join(', ')}`);
+  vscode.window.showInformationMessage(
+    `GhostCoder: exported ${cases.length} test case(s) to test-cases/${written.map((f) => path.basename(f)).join(' and ')}`,
+    'Show in folder', ...(written.some((f) => f.endsWith('.md')) ? ['Open Markdown'] : [])
+  ).then(async (a) => {
+    if (a === 'Show in folder') vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(written[0]));
+    if (a === 'Open Markdown') vscode.window.showTextDocument(await vscode.workspace.openTextDocument(written.find((f) => f.endsWith('.md'))));
+  });
+  return written;
+}
+
+// ---------- login once (auth setup) ----------
+
+async function setupLogin() {
+  const root = vscode.workspace.workspaceFolders?.[0];
+  if (!root) return vscode.window.showWarningMessage('GhostCoder: open your test project folder first.');
+  const dir = root.uri.fsPath;
+  const testsDir = ['tests', 'e2e', 'test'].map((d) => path.join(dir, d)).find((d) => fs.existsSync(d)) || path.join(dir, 'tests');
+  const ts = fs.existsSync(path.join(dir, 'playwright.config.ts')) || fs.existsSync(path.join(dir, 'tsconfig.json')) ||
+    (fs.existsSync(testsDir) && fs.readdirSync(testsDir).some((f) => /\.tsx?$/.test(f)));
+  fs.mkdirSync(testsDir, { recursive: true });
+  const file = path.join(testsDir, ts ? 'auth.setup.ts' : 'auth.setup.js');
+  const base = readBaseUrl(dir);
+  let loginUrl = '/';
+  if (!base) {
+    const known = extContext.workspaceState.get('ghostcoder.lastUrl') || '';
+    const u = await vscode.window.showInputBox({ title: 'GhostCoder: login page URL', prompt: 'The page where users log in', value: known || 'https://' });
+    if (!u) return;
+    loginUrl = u.trim();
+  }
+  const after = await vscode.window.showInputBox({ title: 'GhostCoder: after login', prompt: 'Part of the URL you land on after logging in (e.g. inventory, dashboard). Leave empty if unsure.', value: '' });
+  if (after === undefined) return;
+  const changes = [];
+  if (fs.existsSync(file)) changes.push(`kept the existing ${path.basename(file)}`);
+  else { fs.writeFileSync(file, authGen.setupFile({ loginUrl, known: extContext.workspaceState.get('ghostcoder.targets') || {}, ts, afterLoginUrl: after.trim() })); changes.push(`created ${path.relative(dir, file)}`); }
+  const cfgFile = ['playwright.config.ts', 'playwright.config.js', 'playwright.config.mjs'].map((n) => path.join(dir, n)).find((f) => fs.existsSync(f));
+  let manual = false;
+  if (cfgFile) {
+    const r = authGen.patchConfig(fs.readFileSync(cfgFile, 'utf8'));
+    if (r.changed) { fs.writeFileSync(cfgFile, r.text); changes.push(`updated ${path.basename(cfgFile)} (${r.note})`); }
+    else if (!/already/.test(r.note)) manual = true;
+  } else manual = true;
+  const gi = path.join(dir, '.gitignore');
+  const g2 = authGen.addLines(fs.existsSync(gi) ? fs.readFileSync(gi, 'utf8') : '', ['playwright/.auth/', '.env']);
+  if (g2) { fs.writeFileSync(gi, g2); changes.push('.gitignore keeps the saved session and .env out of git'); }
+  const ex = path.join(dir, '.env.example');
+  const e2 = authGen.addLines(fs.existsSync(ex) ? fs.readFileSync(ex, 'utf8') : '', ['APP_USERNAME=', 'APP_PASSWORD=']);
+  if (e2) { fs.writeFileSync(ex, e2); changes.push('.env.example lists APP_USERNAME / APP_PASSWORD (empty — values are given at run time)'); }
+  // login tests themselves must start logged out
+  const files = await vscode.workspace.findFiles('**/*.{spec,test}.{ts,js,mjs,cjs}', EXCLUDE, 500);
+  let marked = 0;
+  for (const u of files) {
+    const t = fs.readFileSync(u.fsPath, 'utf8');
+    if (!/\blog ?in|sign ?in\b/i.test(t) || !/password/i.test(t)) continue;
+    const out = authGen.markLoggedOut(t);
+    if (out) { fs.writeFileSync(u.fsPath, out); marked++; }
+  }
+  if (marked) changes.push(`${marked} login test file(s) start logged out`);
+  changes.forEach((c) => log('  ' + c));
+  const doc = await vscode.workspace.openTextDocument(file);
+  await vscode.window.showTextDocument(doc);
+  if (manual) {
+    log('  add this to playwright.config:\n' + authGen.SNIPPET);
+    logChannel.show(true);
+  }
+  const todo = /TODO:/.test(doc.getText());
+  vscode.window.showInformationMessage(
+    `GhostCoder: login-once is set up — ${changes.join('; ')}.` + (manual ? ' Your config has an unusual shape: add the projects lines shown in the GhostCoder log.' : '') +
+      ' Run tests with APP_USERNAME and APP_PASSWORD set; nothing is stored.',
+    ...(todo ? ['🔍 Resolve locators now'] : [])
+  ).then((a) => { if (a) vscode.commands.executeCommand('ghostcoder.resolveLocators'); });
+  return { file, changes, manual };
+}
+
+// ---------- API tests (curl / OpenAPI) ----------
+
+async function apiTests(uri) {
+  const editor = vscode.window.activeTextEditor;
+  const root = vscode.workspace.workspaceFolders?.[0];
+  let text = '', source = '', fromSelection = false;
+  if (uri && uri.fsPath) { text = fs.readFileSync(uri.fsPath, 'utf8'); source = path.basename(uri.fsPath); }
+  else if (editor && !editor.selection.isEmpty) { text = editor.document.getText(editor.selection); fromSelection = true; }
+  else if (editor && apiGen.parseSpec(editor.document.getText())) { text = editor.document.getText(); source = path.basename(editor.document.fileName); }
+  else {
+    const how = await vscode.window.showQuickPick([
+      { label: 'Paste a curl command', v: 'curl' },
+      { label: 'Pick an OpenAPI / Swagger file (.json / .yaml)', v: 'spec' },
+    ], { title: 'GhostCoder: API tests from…' });
+    if (!how) return;
+    if (how.v === 'curl') { text = await vscode.window.showInputBox({ title: 'GhostCoder: paste the curl command', prompt: 'e.g. curl -X POST https://api.example.com/users -H "Content-Type: application/json" -d "{...}"' }) || ''; }
+    else {
+      const f = await vscode.window.showOpenDialog({ canSelectMany: false, filters: { 'OpenAPI': ['json', 'yaml', 'yml'] } });
+      if (!f || !f[0]) return;
+      text = fs.readFileSync(f[0].fsPath, 'utf8'); source = path.basename(f[0].fsPath);
+    }
+  }
+  if (!text.trim()) return;
+  const spec = apiGen.parseSpec(text);
+  const dir = root ? root.uri.fsPath : (editor ? path.dirname(editor.document.fileName) : process.cwd());
+  const testsDir = ['tests', 'e2e', 'test'].map((d) => path.join(dir, d)).find((d) => fs.existsSync(d)) || path.join(dir, 'tests');
+  if (spec) {
+    const all = apiGen.openApiToTests(spec);
+    if (!all.tests.length) return vscode.window.showWarningMessage('GhostCoder: no operations found in that spec.');
+    let only;
+    if (all.tests.length > 1) {
+      const picks = await vscode.window.showQuickPick(all.tests.map((t) => ({ label: t.title, picked: true, id: t.id })), { canPickMany: true, title: `GhostCoder: ${all.tests.length} API operations — which ones?` });
+      if (!picks || !picks.length) return;
+      only = picks.map((p) => p.id);
+    }
+    const out = apiGen.openApiToTests(spec, { only });
+    const name = (spec.info && spec.info.title || source || 'api').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'api';
+    const file = path.join(testsDir, 'api', `${name}.api.spec.ts`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, out.file);
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file));
+    log(`  wrote ${out.tests.length} API test(s) to ${path.relative(dir, file)} · env: ${out.env.join(', ')}`);
+    vscode.window.showInformationMessage(`GhostCoder: wrote ${out.tests.length} API test(s). Set ${out.env.join(', ')} when you run them — no secrets are written into the file.`);
+    return file;
+  }
+  const curls = text.split(/(?=^\s*(?:\/\/\s*|#\s*)?curl\s)/m).map(apiGen.parseCurl).filter(Boolean);
+  if (!curls.length) return vscode.window.showWarningMessage('GhostCoder: that is not a curl command or an OpenAPI/Swagger spec.');
+  const env = new Set();
+  const codes = curls.map((r) => { const t = apiGen.curlToTest(r); t.env.forEach((e) => env.add(e)); return t.code; });
+  const envNote = env.size ? `// Set ${[...env].join(', ')} when you run these tests (secrets are never written into code).\n` : '';
+  if (fromSelection && ctxEngine.fileRole(editor.document.fileName, editor.document.languageId) === 'test') {
+    const sel = editor.selection;
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(editor.document.uri, new vscode.Range(sel.start.line, 0, sel.end.line, editor.document.lineAt(sel.end.line).text.length), envNote + codes.join('\n\n'));
+    await vscode.workspace.applyEdit(edit);
+    await afterAccept(editor.document);
+    return editor.document.uri.fsPath;
+  }
+  let file = path.join(testsDir, 'api', 'api.spec.ts');
+  let n = 2;
+  while (fs.existsSync(file)) file = path.join(testsDir, 'api', `api-${n++}.spec.ts`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, "import { test, expect } from '@playwright/test';\n\n" + envNote + codes.join('\n\n') + '\n');
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file));
+  vscode.window.showInformationMessage(`GhostCoder: wrote ${codes.length} API test(s) to ${path.relative(dir, file)}.` + (env.size ? ` Set ${[...env].join(', ')} when you run them.` : ''));
+  return file;
+}
+
+// ---------- first-run setup wizard ----------
+
+async function ollamaModels() {
+  try {
+    const url = (cfg().get('ollamaUrl') || 'http://127.0.0.1:11434').replace(/\/$/, '') + '/api/tags';
+    const r = await providers.requestJson(url, 'GET', null, { timeoutMs: 4000 }).promise;
+    return (r && r.models || []).map((m) => m.name);
+  } catch (_) { return null; }
+}
+
+async function setupWizard() {
+  const c = cfg();
+  const steps = [];
+  const models = await ollamaModels();
+  if (!models) {
+    const a = await vscode.window.showWarningMessage('GhostCoder setup: Ollama is not running (or not installed). Start Ollama from the Start menu, then run this setup again.', 'Get Ollama', 'Use an API instead');
+    if (a === 'Get Ollama') vscode.env.openExternal(vscode.Uri.parse('https://ollama.com/download'));
+    if (a === 'Use an API instead') vscode.commands.executeCommand('workbench.action.openSettings', 'ghostcoder.provider');
+    return { ok: false, steps: ['ollama missing'] };
+  }
+  steps.push(`Ollama is running (${models.length} model(s))`);
+  const coder = models.filter((m) => /coder|code|deepseek|starcoder|qwen/i.test(m));
+  const best = ['qwen2.5-coder:7b', 'qwen2.5-coder:14b', 'qwen2.5-coder:3b', 'qwen2.5-coder:1.5b'].find((m) => models.includes(m)) || coder[0] || models[0];
+  if (!models.length) {
+    vscode.window.showWarningMessage('GhostCoder setup: no models yet. In a terminal run:  ollama pull qwen2.5-coder:7b  (or :1.5b on a slow PC), then run setup again.');
+    return { ok: false, steps };
+  }
+  const pick = await vscode.window.showQuickPick(models.map((m) => ({ label: m, description: m === best ? 'recommended' : '', picked: m === best })), { title: 'GhostCoder setup 1/3: model for writing code' });
+  if (!pick) return { ok: false, steps };
+  await c.update('model', pick.label, vscode.ConfigurationTarget.Global);
+  steps.push(`code model: ${pick.label}`);
+  const bigger = models.find((m) => /7b|14b|32b/.test(m) && /coder/.test(m));
+  if (/1\.5b|0\.5b|3b/.test(pick.label) && bigger) {
+    const a = await vscode.window.showQuickPick([{ label: `Yes — use ${bigger} to understand test cases`, v: bigger }, { label: 'No, one model for everything', v: '' }], { title: 'GhostCoder setup 2/3: a smarter model just for understanding test cases? (slower, much better plans)' });
+    if (a && a.v) { await c.update('planModel', a.v, vscode.ConfigurationTarget.Global); steps.push(`test-case model: ${a.v}`); }
+  }
+  const root = vscode.workspace.workspaceFolders?.[0];
+  const hasPw = root && fs.existsSync(path.join(root.uri.fsPath, 'node_modules', '@playwright', 'test'));
+  if (root && !hasPw) {
+    const a = await vscode.window.showQuickPick([{ label: 'Yes — install Playwright in a terminal', v: 'y' }, { label: 'Not now', v: '' }], { title: 'GhostCoder setup 3/3: this folder has no Playwright yet' });
+    if (a && a.v) {
+      const term = vscode.window.createTerminal('GhostCoder setup');
+      term.show();
+      term.sendText(fs.existsSync(path.join(root.uri.fsPath, 'package.json')) ? 'npm i -D @playwright/test && npx playwright install chromium' : 'npm init playwright@latest');
+      steps.push('installing Playwright in the terminal');
+    }
+  } else if (hasPw) steps.push('Playwright found');
+  const others = vscode.extensions.all.filter((e) => /copilot|tabnine|codeium|supermaven/i.test(e.id) && e.isActive).map((e) => e.packageJSON.displayName || e.id);
+  if (others.length) steps.push(`also active: ${others.join(', ')} — run "GhostCoder: Diagnose" if its grey text hides GhostCoder's`);
+  await extContext.globalState.update('ghostcoder.setupDone', true);
+  log('setup: ' + steps.join(' · '));
+  vscode.window.showInformationMessage('GhostCoder is ready: ' + steps.join(' · ') + '. Try it: type  // create test case for login  in a .spec.ts file and press Ctrl+Alt+G.');
+  return { ok: true, steps };
+}
+
+async function maybeFirstRun() {
+  if (extContext.globalState.get('ghostcoder.setupDone')) return;
+  await extContext.globalState.update('ghostcoder.setupDone', true);
+  const a = await vscode.window.showInformationMessage('Welcome to GhostCoder for QA. Set it up now? (checks Ollama, picks the best model, checks Playwright — 1 minute)', 'Set up', 'Later');
+  if (a === 'Set up') return setupWizard();
 }
 
 // ---------- CodeLens on test files ----------
@@ -1221,6 +1429,7 @@ function activate(context) {
   statusItem.show();
   trackUserWaits(vscode.window);
   setStatus('idle');
+  setTimeout(() => { maybeFirstRun().catch(() => {}); }, 1500);
 
   poEls = async () => ctxEngine.poElements(await pageObjects());
   afterResolve = async (doc) => {
@@ -1270,6 +1479,9 @@ function activate(context) {
     vscode.commands.registerCommand('ghostcoder.fixTestStructure', () => fixTestStructure()),
     vscode.commands.registerCommand('ghostcoder.rebuildFromSteps', (uri, line) => rebuildFromSteps(uri, line)),
     vscode.commands.registerCommand('ghostcoder.expandScenarios', (uri, line) => expandScenarios(uri, line)),
+    vscode.commands.registerCommand('ghostcoder.setupLogin', () => setupLogin()),
+    vscode.commands.registerCommand('ghostcoder.apiTests', (uri) => apiTests(uri)),
+    vscode.commands.registerCommand('ghostcoder.setup', () => setupWizard()),
     vscode.commands.registerCommand('ghostcoder.runTest', (uri, line) => busy(async () => runTests(docFor(uri), line))),
     vscode.commands.registerCommand('ghostcoder.runFile', (uri) => busy(async () => runTests(docFor(uri)))),
     vscode.commands.registerCommand('ghostcoder.healTest', (uri, line) => busy(async () => healTest(docFor(uri), line))),

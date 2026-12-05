@@ -2,8 +2,16 @@
   "name": "ghostcoder-local",
   "displayName": "GhostCoder for QA",
   "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API.",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "publisher": "thennarasu",
+  "author": {
+    "name": "Thennarasu Dinamani",
+    "email": "tarasu2008@gmail.com"
+  },
+  "bugs": {
+    "url": "https://github.com/tarasu2008Guidesly/ghostcoder/issues",
+    "email": "tarasu2008@gmail.com"
+  },
   "license": "MIT",
   "engines": {
     "vscode": "^1.80.0"
@@ -72,6 +80,18 @@
       {
         "command": "ghostcoder.rebuildFromSteps",
         "title": "GhostCoder: Rebuild Test from Plain-English Steps"
+      },
+      {
+        "command": "ghostcoder.setupLogin",
+        "title": "GhostCoder: Set Up Login Once (reuse the session in every test)"
+      },
+      {
+        "command": "ghostcoder.apiTests",
+        "title": "GhostCoder: Create API Tests (curl / OpenAPI)"
+      },
+      {
+        "command": "ghostcoder.setup",
+        "title": "GhostCoder: Setup Wizard"
       },
       {
         "command": "ghostcoder.expandScenarios",
@@ -359,6 +379,11 @@
       ],
       "editor/context": [
         {
+          "command": "ghostcoder.apiTests",
+          "group": "ghostcoder@0",
+          "when": "editorHasSelection"
+        },
+        {
           "command": "ghostcoder.resolveLocators",
           "group": "ghostcoder@1",
           "when": "resourceFilename =~ /\\.(spec|test|page)\\.[jt]s$/"
@@ -379,6 +404,11 @@
           "command": "ghostcoder.importTestCases",
           "group": "ghostcoder@1",
           "when": "resourceExtname == .xlsx || resourceExtname == .csv"
+        },
+        {
+          "command": "ghostcoder.apiTests",
+          "group": "ghostcoder@2",
+          "when": "resourceExtname == .json || resourceExtname == .yaml || resourceExtname == .yml"
         }
       ]
     }
