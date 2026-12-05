@@ -2,7 +2,7 @@
   "name": "ghostcoder-local",
   "displayName": "GhostCoder for QA",
   "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API.",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "publisher": "thennarasu",
   "license": "MIT",
   "engines": {
@@ -34,6 +34,10 @@
   "contributes": {
     "commands": [
       {
+        "command": "ghostcoder.stop",
+        "title": "GhostCoder: Stop (generation / browser capture)"
+      },
+      {
         "command": "ghostcoder.toggle",
         "title": "GhostCoder: Toggle On/Off"
       },
@@ -44,6 +48,10 @@
       {
         "command": "ghostcoder.writeTest",
         "title": "GhostCoder: Write Test for TC Comment"
+      },
+      {
+        "command": "ghostcoder.convertToPom",
+        "title": "GhostCoder: Convert Test to Page Object"
       },
       {
         "command": "ghostcoder.fixTestStructure",
@@ -110,6 +118,11 @@
         "key": "ctrl+alt+g",
         "mac": "cmd+alt+g",
         "when": "editorTextFocus"
+      },
+      {
+        "command": "ghostcoder.stop",
+        "key": "ctrl+alt+s",
+        "mac": "cmd+alt+s"
       }
     ],
     "configuration": {
@@ -281,6 +294,21 @@
           "type": "boolean",
           "default": false,
           "description": "Resolve: run the capture browser hidden. Off = you can watch it run the test steps."
+        },
+        "ghostcoder.stopAfterFirstTest": {
+          "type": "boolean",
+          "default": true,
+          "description": "When writing a test, stop the model as soon as that test is complete (much faster \u2014 small models otherwise keep writing extra tests)."
+        },
+        "ghostcoder.writeTestTimeoutSec": {
+          "type": "number",
+          "default": 180,
+          "description": "Stop 'Write this test' if the model is still writing after this many seconds."
+        },
+        "ghostcoder.pomLearnPages": {
+          "type": "boolean",
+          "default": true,
+          "description": "Convert to Page Object: if it is not known yet which page each locator belongs to, run the test's steps once in the capture browser to find out (so a login \u2192 products test becomes two page files)."
         }
       }
     },

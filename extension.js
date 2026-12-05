@@ -9,7 +9,8 @@ const ctxEngine = require('./lib/context');
 const tc = require('./lib/tc');
 const { guardTestCode, fixShape, tidyTest } = require('./lib/guard');
 const { findTodos } = require('./lib/match');
-const { resolveLocators, capturePageObject, knownStartUrl, needsStartUrl, fixStartUrl, readBaseUrl } = require('./lib/resolve');
+const { resolveLocators, capturePageObject, knownStartUrl, needsStartUrl, fixStartUrl, readBaseUrl, stopAll, firstGoto } = require('./lib/resolve');
+const pom = require('./lib/pom');
 const { createExcelData, needsExcelSetup } = require('./lib/excel-command');
 
 let statusItem;
@@ -55,16 +56,20 @@ async function providerOpts() {
   };
 }
 
+let busyCount = 0;
 function setStatus(state) {
   if (!statusItem) return;
+  statusItem.command = 'ghostcoder.toggle';
   const c = cfg();
   const who = c.get('provider') === 'openai' ? c.get('apiModel') : c.get('model');
   if (!c.get('enabled')) {
     statusItem.text = '$(circle-slash) Ghost';
     statusItem.tooltip = 'GhostCoder is OFF. Click to turn on.';
-  } else if (state === 'loading') {
-    statusItem.text = '$(sync~spin) Ghost';
-    statusItem.tooltip = 'GhostCoder is thinking…';
+  } else if (state === 'loading' || busyCount > 0) {
+    statusItem.text = '$(sync~spin) Ghost  $(debug-stop) Stop';
+    statusItem.tooltip = 'GhostCoder is working — click to STOP (Ctrl+Alt+S)';
+    statusItem.command = 'ghostcoder.stop';
+    return;
   } else if (state === 'error') {
     statusItem.text = '$(warning) Ghost';
     statusItem.tooltip = 'GhostCoder could not reach the model. Run "GhostCoder: Check Model Connection".';
@@ -141,15 +146,19 @@ function postProcess(text, doc, position, suffix, role) {
 
 // Core generation used by both the ghost text and the "Write this test" command.
 // Returns { text, cached } — text is '' when the model had nothing useful.
-async function generate(doc, position, { manual, token, label }) {
+async function generate(doc, position, { manual, token, label, writeTest, onProgress }) {
   const c = cfg();
   const offset = doc.offsetAt(position);
   const full = doc.getText();
-  const prefixRaw = full.slice(Math.max(0, offset - c.get('contextChars')), offset);
+  // Writing one whole test needs little context: the file's imports + the lines just above. Less to read = faster on CPU.
+  const ctxChars = writeTest ? Math.min(c.get('contextChars'), 1500) : c.get('contextChars');
+  const prefixRaw = full.slice(Math.max(0, offset - ctxChars), offset);
   const suffix = full.slice(offset, offset + c.get('suffixChars'));
   const cacheKey = doc.languageId + '|' + prefixRaw.slice(-500) + '|' + suffix.slice(0, 200) + '|' + knownStartUrl(extContext, doc);
   if (cache.has(cacheKey)) return { text: cache.get(cacheKey), cached: true };
 
+  // "Write this test" wins: cancel any grey-text request still running in the background.
+  if (writeTest && currentRequest) { log('  cancelling a background suggestion to write the test now'); currentRequest.abort(); }
   // One request at a time: parallel requests make Ollama use more memory (a common cause of GPU crashes).
   while (currentRequest) {
     await currentRequest.promise.catch(() => {});
@@ -167,13 +176,38 @@ async function generate(doc, position, { manual, token, label }) {
   const startUrl = role === 'test' && !baseUrl ? knownStartUrl(extContext, doc) : '';
   const header = ctxEngine.header({ fileName: doc.fileName, languageId: doc.languageId, role, rulesFile: readRulesFile(doc), poSummary, task, dataDriven, startUrl });
   const opts = await providerOpts();
+  // Tests: stop the model as soon as the first test is complete (small models otherwise keep writing more tests).
+  let stoppedEarly = false;
+  const oneTest = role === 'test' && c.get('stopAfterFirstTest') !== false && !!(task || writeTest);
+  if (oneTest) {
+    opts.stopWhen = providers.firstBlockComplete;
+    opts.onStream = (r) => { stoppedEarly = r.stoppedEarly; };
+    opts.numCtx = Math.min(opts.numCtx || 4096, 3072);
+  }
+  if (writeTest) {
+    opts.maxTokens = Math.max(opts.maxTokens || 600, 1000); // long flows (login + cart …) need room; early stop ends it anyway
+    if (onProgress) opts.onChunk = (acc) => onProgress(acc);
+  }
   const req = providers.complete(opts, header + prefixRaw, suffix);
+  let timedOut = false;
+  let timer = null;
+  let cancelSub = null;
+  if (writeTest) {
+    const limit = (c.get('writeTestTimeoutSec') || 180) * 1000;
+    timer = setTimeout(() => { timedOut = true; req.abort(); }, limit);
+    if (token && typeof token.onCancellationRequested === 'function') cancelSub = token.onCancellationRequested(() => req.abort());
+  }
   currentRequest = req;
   setStatus('loading');
   const t0 = Date.now();
   log(`→ request  file=${path.basename(doc.fileName)} role=${role} ${label || (manual ? '(manual)' : '')} model=${opts.provider === 'openai' ? opts.apiModel : opts.model}${task ? ' task="' + task + '"' : ''}`);
   try {
-    const raw = await req.promise;
+    let raw = await req.promise;
+    if (oneTest) {
+      // Backstop (e.g. an API without streaming): keep only the first complete test.
+      const end = providers.firstBlockComplete(raw + '\n');
+      if (typeof end === 'number' && end < raw.length) { raw = raw.slice(0, end); stoppedEarly = true; }
+    }
     let cleaned = ctxEngine.stripHeaderEcho(raw, header);
     if (role === 'test' || role === 'page-object') cleaned = guardTestCode(cleaned, { todoLocators: c.get('todoForGuessedLocators'), dropImports: true, tidy: c.get('tidyTests') && role === 'test', task, known: full + '\n' + JSON.stringify(ctxEngine.poElements(await pageObjects()).map((e) => e.locator.code)) });
     // No baseURL in playwright.config → a relative goto can't run. Use the start URL we know.
@@ -186,15 +220,21 @@ async function generate(doc, position, { manual, token, label }) {
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
     const n = text ? text.split('\n').length : 0;
     lastResult = `${n} line(s) in ${((Date.now() - t0) / 1000).toFixed(1)}s`;
-    log(`← response ${lastResult} (model sent ${raw.split('\n').length} line(s))`);
+    log(`← response ${lastResult} (model sent ${raw.split('\n').length} line(s)${stoppedEarly ? ', stopped as soon as the test was complete' : ''})`);
     if (c.get('logResponses')) log('  ' + (text || raw || '(empty)').split('\n').slice(0, 60).join('\n  '));
     setStatus('idle');
     return { text, cacheKey, offset, version: doc.version };
   } catch (err) {
     setStatus(String(err.message).includes('aborted') ? 'idle' : 'error');
+    if (timedOut) {
+      log(`✖ stopped after ${c.get('writeTestTimeoutSec') || 180}s — the model was still writing`);
+      return { text: '', error: new Error(`the model was still writing after ${c.get('writeTestTimeoutSec') || 180} seconds. Try splitting the TC into smaller tests, or a faster model.`) };
+    }
     if (!String(err.message).includes('aborted')) log('✖ error: ' + err.message);
-    return { text: '', error: err };
+    return { text: '', error: String(err.message).includes('aborted') ? null : err, cancelled: String(err.message).includes('aborted') };
   } finally {
+    if (timer) clearTimeout(timer);
+    if (cancelSub) cancelSub.dispose();
     if (currentRequest === req) currentRequest = null;
   }
 }
@@ -271,7 +311,14 @@ async function writeTest(uri, line) {
   const position = new vscode.Position(line + 1, 0);
   const r = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: `GhostCoder: writing ${title.replace(/^\/\/\s*/, '')}…`, cancellable: true },
-    (_p, token) => generate(doc, position, { manual: true, token, label: '(write test)' })
+    (p, token) => {
+      const t0 = Date.now();
+      p.report({ message: 'reading the file…' });
+      return generate(doc, position, {
+        manual: true, token, label: '(write test)', writeTest: true,
+        onProgress: (acc) => p.report({ message: `${acc.split('\n').length} line(s) written · ${Math.round((Date.now() - t0) / 1000)}s` }),
+      });
+    }
   );
   if (!r.text) {
     if (r.error) vscode.window.showErrorMessage('GhostCoder: ' + r.error.message.slice(0, 200));
@@ -479,6 +526,7 @@ const codeLens = {
       const n = findTodos(text).length;
       if (n) lenses.push(new vscode.CodeLens(top, { title: `🔍 Resolve ${n} dummy locator${n > 1 ? 's' : ''}`, command: 'ghostcoder.resolveLocators' }));
       else if (/(?:this\.)?page\.(?:getBy\w+|locator)\([^)]*\)[^;\n]*\.(?:fill|click|check|press|selectOption)\(/.test(text)) lenses.push(new vscode.CodeLens(top, { title: '✔ Check locators in browser', command: 'ghostcoder.resolveLocators' }));
+      if (/(?<![\w$.])page\.(?:getBy\w+|locator)\((?!\s*['"`]TODO:)/.test(text)) lenses.push(new vscode.CodeLens(top, { title: '🧱 Convert to Page Object', command: 'ghostcoder.convertToPom' }));
       if (needsStartUrl(doc)) lenses.push(new vscode.CodeLens(top, { title: '🌐 Fix start URL', command: 'ghostcoder.fixStartUrl' }));
       if (needsShapeFix(text)) lenses.push(new vscode.CodeLens(top, { title: '🩹 Fix test structure', command: 'ghostcoder.fixTestStructure' }));
       if (needsExcelSetup(doc)) lenses.push(new vscode.CodeLens(top, { title: '📊 Create Excel data + reader', command: 'ghostcoder.createExcelData' }));
@@ -519,6 +567,93 @@ async function checkModel() {
     );
     setStatus('error');
   }
+}
+
+// ---------- stop ----------
+
+async function busy(fn) {
+  busyCount++;
+  setStatus('loading');
+  try { return await fn(); } finally { busyCount = Math.max(0, busyCount - 1); setStatus('idle'); }
+}
+
+async function stopEverything() {
+  let what = [];
+  if (currentRequest) { currentRequest.abort(); currentRequest = null; what.push('code generation'); }
+  await stopAll().then(() => what.push('browser capture')).catch(() => {});
+  busyCount = 0;
+  setStatus('idle');
+  log('⏹ stopped by you (' + (what.join(', ') || 'nothing was running') + ')');
+  vscode.window.setStatusBarMessage('GhostCoder stopped', 3000);
+}
+
+// ---------- convert to page object ----------
+
+async function convertToPom(context, poEls, afterResolve) {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor) return;
+  const doc = editor.document;
+  const root = wsFolder(doc) ? wsFolder(doc).uri.fsPath : path.dirname(doc.fileName);
+  const key = 'ghostcoder.locPages:' + doc.uri.toString();
+  let text = doc.getText().replace(/\r\n/g, '\n');
+  let uses = pom.findUses(text);
+  if (!uses.length) {
+    return vscode.window.showInformationMessage(/TODO:/.test(text)
+      ? 'GhostCoder: resolve the dummy locators first (🔍 Resolve), then convert.'
+      : 'GhostCoder: no page locators in this file to move into a page object.');
+  }
+  // Learn which page each locator lives on (one quiet browser run) so a login → products test becomes two page files.
+  let pages = context.workspaceState.get(key) || {};
+  const unknown = uses.filter((u) => !pages[u.code]);
+  if (unknown.length && cfg().get('pomLearnPages') !== false && /\.(fill|click|check|press|selectOption)\(/.test(text)) {
+    log(`Convert: learning which page ${unknown.length} locator(s) belong to…`);
+    await busy(() => resolveLocators(context, poEls, afterResolve, log, { quiet: true }));
+    text = doc.getText().replace(/\r\n/g, '\n');
+    uses = pom.findUses(text);
+    pages = context.workspaceState.get(key) || {};
+  }
+  const g = firstGoto(text);
+  const defaultUrl = (g && /^https?:/.test(g.path) ? g.path : '') || knownStartUrl(context, doc) || '';
+  const dirs = ['pages', 'page-objects', 'pageobjects', 'tests/pages', 'e2e/pages', 'src/pages'];
+  const pagesDir = dirs.map((d) => path.join(root, d)).find((d) => fs.existsSync(d)) || path.join(root, 'pages');
+  const result = pom.convert({
+    text,
+    testFile: doc.fileName,
+    pagesDir,
+    pageOf: (code) => pages[code] || null,
+    defaultUrl,
+    readFile: (f) => { try { return fs.readFileSync(f, 'utf8'); } catch { return null; } },
+    ts: /\.tsx?$/.test(doc.fileName),
+    existingPages: (() => {
+      const out = [];
+      const walk = (d, depth) => {
+        let entries = [];
+        try { entries = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+        for (const e of entries) {
+          const f = path.join(d, e.name);
+          if (e.isDirectory() && depth < 3 && !/node_modules|^\./.test(e.name)) walk(f, depth + 1);
+          else if (/\.(ts|js)$/.test(e.name)) { try { out.push({ file: f, src: fs.readFileSync(f, 'utf8') }); } catch { /* skip */ } }
+        }
+      };
+      walk(pagesDir, 0);
+      return out;
+    })(),
+  });
+  if (result.nothing) return;
+  fs.mkdirSync(pagesDir, { recursive: true });
+  for (const f of result.files) fs.writeFileSync(f.file, f.content, 'utf8');
+  const crlf = /\r\n/.test(doc.getText());
+  await applyMinimal(doc, crlf ? result.text.replace(/\n/g, '\r\n') : result.text);
+  poIndex.at = 0;
+  if (cfg().get('autoTestCases')) await addTestCases(doc, { quiet: true });
+  const names = result.files.map((f) => `${f.className} (${path.relative(root, f.file).replace(/\\/g, '/')}${f.created ? '' : ', updated'})`);
+  log(`Convert: ${names.join(', ')}${result.skipped ? ` · ${result.skipped} TODO locator(s) left in the test` : ''}`);
+  const a = await vscode.window.showInformationMessage(
+    `GhostCoder: moved the locators into ${names.join(' and ')}. Rename anything with F2 — VS Code updates the test too.` +
+      (result.skipped ? ` ${result.skipped} TODO locator(s) stayed in the test — Resolve them, then convert again.` : ''),
+    'Open page file'
+  );
+  if (a) for (const f of result.files) await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(f.file), { preview: false, viewColumn: vscode.ViewColumn.Beside });
 }
 
 // ---------- diagnose ----------
@@ -648,7 +783,9 @@ function activate(context) {
     vscode.commands.registerCommand('ghostcoder.checkModel', checkModel),
     vscode.commands.registerCommand('ghostcoder.diagnose', diagnose),
     vscode.commands.registerCommand('ghostcoder.showLog', () => logChannel.show(true)),
-    vscode.commands.registerCommand('ghostcoder.resolveLocators', () => { logChannel.show(true); return resolveLocators(context, poEls, afterResolve, log); }),
+    vscode.commands.registerCommand('ghostcoder.resolveLocators', () => { logChannel.show(true); return busy(() => resolveLocators(context, poEls, afterResolve, log)); }),
+    vscode.commands.registerCommand('ghostcoder.stop', stopEverything),
+    vscode.commands.registerCommand('ghostcoder.convertToPom', () => convertToPom(context, poEls, afterResolve)),
     vscode.commands.registerCommand('ghostcoder.capturePage', () => capturePageObject(context, log).then(() => { poIndex.at = 0; })),
     vscode.commands.registerCommand('ghostcoder.resetBrowserPermission', async () => {
       await context.workspaceState.update('ghostcoder.browserAllowed', false);
@@ -668,7 +805,7 @@ function activate(context) {
       const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
       if (doc) await afterAccept(doc);
     }),
-    vscode.commands.registerCommand('ghostcoder.writeTest', (uri, line) => writeTest(uri, line)),
+    vscode.commands.registerCommand('ghostcoder.writeTest', (uri, line) => busy(() => writeTest(uri, line))),
     vscode.commands.registerCommand('ghostcoder.fixTestStructure', () => fixTestStructure()),
     vscode.commands.registerCommand('ghostcoder.fixStartUrl', () => fixStartUrl(context, null, log)),
 

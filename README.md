@@ -34,7 +34,8 @@ You can also press Enter and wait for grey text, then press **Tab**. Keep the cu
    - Every match is filled in, a wrong `goto('/login')` is corrected to the page that was actually captured, and a page object is saved (existing ones are never overwritten).
    - Anything not found stays `TODO`. Click **Pick manually** in the summary to choose those.
    - Each replaced locator is marked ✅ verified live, 🔵 from a page object, 🟠 code only (verify), or ⚠️ not unique.
-4. **📤 Export** writes `test-cases/<file>.csv` (opens in Excel) and `.md` for manual QA and reviews.
+4. **🧱 Convert to Page Object** moves the test's locators into page classes (constructor, `goto()` and a `login()` helper where it fits), adds the imports and `const loginPage = new LoginPage(page);`, and rewrites the test to use them. A login → products test becomes `LoginPage` and `InventoryPage`. Existing page files are reused, and your own code in them is kept. Rename anything with **F2**.
+5. **📤 Export** writes `test-cases/<file>.csv` (opens in Excel) and `.md` for manual QA and reviews.
 
 If the browser can't reach the page (VPN, unusual login, bot blocking), choose **Paste HTML instead**: copy the page's outerHTML from DevTools and the same process runs on it.
 
@@ -55,6 +56,14 @@ Then click **📊 Create Excel data + reader**. GhostCoder creates:
 - `test-data/login.xlsx`, with your columns and 5 sample rows: valid, invalid format, empty, boundary length and special characters.
 
 If you're starting from nothing, run **GhostCoder: Create Excel Test Data + Reader Utility**. Enter the file name, sheet name and columns, and it also inserts an example data-driven test. Existing files are never overwritten.
+
+## Stop
+
+While GhostCoder is working, the status bar shows **⏹ Stop** (or press **Ctrl+Alt+S**, or run **GhostCoder: Stop**). It stops the model and closes the capture browser immediately. The **Cancel** button on progress pop-ups does the same.
+
+## Speed
+
+When writing a test, GhostCoder streams the model's answer and **stops it as soon as the test is complete**, so small models no longer keep writing extra tests. It also sends less context. The progress pop-up shows the lines written so far.
 
 ## No suggestion, or only one line?
 
