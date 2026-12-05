@@ -1,0 +1,92 @@
+# GhostCoder for QA
+
+GhostCoder is AI ghost text for test automation. It runs on a free local model through Ollama, or on any OpenAI-compatible API.
+
+It covers six things:
+1. Writes whole Playwright tests from a comment. Any locator it doesn't know yet becomes a clearly marked dummy: `page.locator('TODO: email input')`.
+2. Opens a browser, only with your permission, to replace those dummies with real, verified locators. It also reads your source code for hidden error messages and validation rules.
+3. Reuses your existing page objects before anything else, and can generate new ones.
+4. Writes a plain-English test case above every test (steps, test data, expected results) and exports them all to Excel (CSV) and Markdown.
+5. Sets up Excel data-driven tests: a reader utility that needs no npm package, plus a sample `.xlsx` with valid, negative and boundary rows.
+6. Understands the kind of file you're in (tests, page objects, utils, JSON test data, config, CI, `.env`) and follows the right rules for it.
+
+## Setup (Windows, Mac or Linux)
+
+1. Install Ollama from https://ollama.com, then run `ollama pull qwen2.5-coder:1.5b`. For better full-test generation, use `qwen2.5-coder:7b`.
+2. In VS Code, press `Ctrl+Shift+X`, click `...`, choose **Install from VSIX...**, and pick `ghostcoder-local-0.2.0.vsix`.
+3. Press `Ctrl+Shift+P` and run **GhostCoder: Check Model Connection**.
+4. For locator capture, your test project needs Playwright: `npm i -D @playwright/test` and `npx playwright install chromium`. If Chromium isn't installed, GhostCoder falls back to Edge or Chrome.
+
+## Daily flow
+
+```ts
+// TC-104: login fails with wrong password
+```
+Click **✨ Write this test** above the comment, or press **Ctrl+Alt+G**. The test is written straight into the file, with a progress pop-up while it works. This is the most reliable way to get a whole test.
+
+You can also press Enter and wait for grey text, then press **Tab**. Keep the cursor still while the ✨ Ghost icon spins: clicking or typing makes VS Code drop the suggestion. If that happens, GhostCoder keeps the answer; put the cursor back and press `Alt+\`.
+
+1. A plain-English TC block is added above the test automatically.
+2. Click **🔍 Resolve N dummy locators** at the top of the file. It's automatic:
+   - Locators that already exist in your page objects are used first.
+   - GhostCoder asks once for permission to open a browser (choose **Always allow for this project**), and asks once per test file for the start URL. You can paste `saucedemo.com`; `https://` is added for you.
+   - It captures the page, reads your source code (if it's in the workspace), then **runs the test's own steps** (types, clicks) and captures again after each one. Error messages and next pages are found without your help.
+   - Every match is filled in, a wrong `goto('/login')` is corrected to the page that was actually captured, and a page object is saved (existing ones are never overwritten).
+   - Anything not found stays `TODO`. Click **Pick manually** in the summary to choose those.
+   - Each replaced locator is marked ✅ verified live, 🔵 from a page object, 🟠 code only (verify), or ⚠️ not unique.
+4. **📤 Export** writes `test-cases/<file>.csv` (opens in Excel) and `.md` for manual QA and reviews.
+
+If the browser can't reach the page (VPN, unusual login, bot blocking), choose **Paste HTML instead**: copy the page's outerHTML from DevTools and the same process runs on it.
+
+## Data-driven tests with Excel
+
+Write a loop that reads from Excel:
+```ts
+import { readExcel } from '../utils/excel';
+for (const row of readExcel('test-data/login.xlsx', 'Login')) {
+  test(`${row.tcId}: ${row.scenario}`, async ({ page }) => {
+    await page.getByLabel('Email').fill(row.email);
+    // ...
+  });
+}
+```
+Then click **📊 Create Excel data + reader**. GhostCoder creates:
+- `utils/excel.ts`, the reader. It has no dependencies, works with files saved by Excel or LibreOffice, and skips rows where `run` is `No`.
+- `test-data/login.xlsx`, with your columns and 5 sample rows: valid, invalid format, empty, boundary length and special characters.
+
+If you're starting from nothing, run **GhostCoder: Create Excel Test Data + Reader Utility**. Enter the file name, sheet name and columns, and it also inserts an example data-driven test. Existing files are never overwritten.
+
+## No suggestion, or only one line?
+
+Run **GhostCoder: Diagnose** (`Ctrl+Shift+P`). It checks:
+- the file type GhostCoder detected (test files must be saved as `*.spec.ts` / `*.test.ts`, or live in a `tests/` or `e2e/` folder),
+- that VS Code inline suggestions are switched on,
+- other AI extensions (Copilot, Tabnine, Codeium…) that may be showing their own suggestion instead,
+- the model server, plus a live test of the model.
+
+Every request is also written to **View → Output → GhostCoder**. While GhostCoder is working, the ✨ Ghost item in the status bar spins.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| GhostCoder: Resolve Dummy Locators | Replaces dummy locators: page objects first, then browser capture with a code scan, then pasted HTML |
+| GhostCoder: Capture Page → Page Object | Generates a page object from any page |
+| GhostCoder: Add Plain-English Test Cases | Adds or refreshes TC blocks. Your edits to the title, type, priority, description and preconditions are kept |
+| GhostCoder: Export Test Cases | Writes CSV (Excel) and Markdown for the current file or all test files |
+| GhostCoder: Create Excel Test Data + Reader Utility | Data-driven test setup |
+| GhostCoder: Set API Key | For the OpenAI-compatible provider. Stored in VS Code's secret storage |
+| `Alt+\` | Ask for a suggestion right now |
+
+## Project rules (optional)
+
+Put a `.ghostcoder-rules.md` file in the project root, for example:
+```
+Use test.step names that start with the TC id.
+Tag smoke tests with @smoke.
+Locators only in pages/*.page.ts.
+```
+
+## Privacy
+
+With Ollama, your code never leaves your machine. The browser opens only after you click **Open browser**. Credentials are always read from `process.env`, and the plugin never writes them into code or test data.

@@ -1,0 +1,708 @@
+// GhostCoder for QA — ghost-text completion that knows your test project.
+// Plain JavaScript, no dependencies, no build step.
+
+const vscode = require('vscode');
+const fs = require('fs');
+const path = require('path');
+const providers = require('./lib/providers');
+const ctxEngine = require('./lib/context');
+const tc = require('./lib/tc');
+const { guardTestCode, fixShape, tidyTest } = require('./lib/guard');
+const { findTodos } = require('./lib/match');
+const { resolveLocators, capturePageObject, knownStartUrl, needsStartUrl, fixStartUrl, readBaseUrl } = require('./lib/resolve');
+const { createExcelData, needsExcelSetup } = require('./lib/excel-command');
+
+let statusItem;
+let currentRequest = null;
+let extContext;
+let logChannel;
+let lastResult = 'no suggestion yet';
+function log(msg) {
+  if (!logChannel) return;
+  const t = new Date().toTimeString().slice(0, 8);
+  logChannel.appendLine(`[${t}] ${msg}`);
+}
+const cache = new Map();
+const CACHE_MAX = 50;
+
+// ---------- settings / helpers ----------
+
+const cfg = () => vscode.workspace.getConfiguration('ghostcoder');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function providerOpts() {
+  const c = cfg();
+  return {
+    provider: c.get('provider'),
+    ollamaUrl: c.get('ollamaUrl'),
+    model: c.get('model'),
+    apiBaseUrl: c.get('apiBaseUrl'),
+    apiModel: c.get('apiModel'),
+    apiKey: (await extContext.secrets.get('ghostcoder.apiKey')) || '',
+    temperature: c.get('temperature'),
+    maxTokens: c.get('maxTokens'),
+    gpuMode: c.get('ollamaDevice'),
+    numCtx: c.get('ollamaContext'),
+    keepAlive: c.get('ollamaKeepAlive'),
+    onFallback: (e) => {
+      extContext.globalState.update('ghostcoder.gpuCrashed', true);
+      log('⚠ Ollama model crashed on GPU (' + e.message.slice(0, 120) + '). Switched to CPU — GhostCoder will start on CPU from now on (set "Ollama Device" to "gpu" to try the GPU again).');
+      vscode.window.showWarningMessage(
+        'GhostCoder: Ollama crashed while using your graphics card, so GhostCoder switched to CPU mode (a bit slower, but stable) and will remember this on this computer.',
+        'Always use CPU'
+      ).then((a) => { if (a) cfg().update('ollamaDevice', 'cpu', vscode.ConfigurationTarget.Global); });
+    },
+  };
+}
+
+function setStatus(state) {
+  if (!statusItem) return;
+  const c = cfg();
+  const who = c.get('provider') === 'openai' ? c.get('apiModel') : c.get('model');
+  if (!c.get('enabled')) {
+    statusItem.text = '$(circle-slash) Ghost';
+    statusItem.tooltip = 'GhostCoder is OFF. Click to turn on.';
+  } else if (state === 'loading') {
+    statusItem.text = '$(sync~spin) Ghost';
+    statusItem.tooltip = 'GhostCoder is thinking…';
+  } else if (state === 'error') {
+    statusItem.text = '$(warning) Ghost';
+    statusItem.tooltip = 'GhostCoder could not reach the model. Run "GhostCoder: Check Model Connection".';
+  } else {
+    statusItem.text = '$(sparkle) Ghost';
+    statusItem.tooltip = `GhostCoder is ON (${who}). Last: ${lastResult}. Click to turn off.`;
+  }
+}
+
+function wsFolder(doc) {
+  return vscode.workspace.getWorkspaceFolder(doc.uri) || vscode.workspace.workspaceFolders?.[0];
+}
+
+function readRulesFile(doc) {
+  if (!cfg().get('useRulesFile')) return '';
+  const f = wsFolder(doc);
+  if (!f) return '';
+  try { return fs.readFileSync(path.join(f.uri.fsPath, '.ghostcoder-rules.md'), 'utf8').trim(); } catch { return ''; }
+}
+
+// ---------- page object index ----------
+
+let poIndex = { at: 0, classes: [] };
+const PO_GLOB = '**/{pages,page,page-objects,pageobjects,pom}/**/*.{ts,js}';
+const PO_GLOB2 = '**/*{.page,Page}.{ts,js}';
+const EXCLUDE = '**/{node_modules,dist,build,coverage,playwright-report,test-results}/**';
+
+async function pageObjects() {
+  if (Date.now() - poIndex.at < 30000) return poIndex.classes;
+  const root = vscode.workspace.workspaceFolders?.[0];
+  if (!root) return [];
+  const files = [
+    ...(await vscode.workspace.findFiles(PO_GLOB, EXCLUDE, 200)),
+    ...(await vscode.workspace.findFiles(PO_GLOB2, EXCLUDE, 200)),
+  ];
+  const seen = new Set();
+  const classes = [];
+  for (const u of files) {
+    if (seen.has(u.fsPath)) continue;
+    seen.add(u.fsPath);
+    try {
+      const rel = path.relative(root.uri.fsPath, u.fsPath).replace(/\\/g, '/');
+      classes.push(...ctxEngine.parsePageObject(fs.readFileSync(u.fsPath, 'utf8'), rel));
+    } catch { /* unreadable */ }
+  }
+  poIndex = { at: Date.now(), classes };
+  return classes;
+}
+
+// ---------- completion ----------
+
+function postProcess(text, doc, position, suffix, role) {
+  if (!text) return '';
+  text = text.replace(/<\|[^|>]+\|>/g, '').replace(/<(PRE|SUF|MID|EOT)>/g, '');
+  const lineSuffix = doc.lineAt(position.line).text.slice(position.character);
+  if (lineSuffix.trim().length > 0) text = text.split('\n')[0];
+
+  let lines = text.split('\n');
+  // JSON & similar can't hold comments: drop any the model wrote.
+  if (ctxEngine.COMMENTLESS.has(role)) lines = lines.filter((l) => !/^\s*(\/\/|#)/.test(l));
+
+  const nextLines = suffix.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3);
+  if (nextLines.length) {
+    for (let i = 1; i < lines.length; i++) {
+      if (lines[i].trim() && lines[i].trim() === nextLines[0]) { lines = lines.slice(0, i); break; }
+    }
+  }
+  const maxLines = cfg().get('maxLines');
+  if (lines.length > maxLines) lines = lines.slice(0, maxLines);
+  while (lines.length > 1 && lines[lines.length - 1].trim() === '') lines.pop();
+  text = lines.join('\n').replace(/\s+$/, '');
+  return text.trim() ? text : '';
+}
+
+// Core generation used by both the ghost text and the "Write this test" command.
+// Returns { text, cached } — text is '' when the model had nothing useful.
+async function generate(doc, position, { manual, token, label }) {
+  const c = cfg();
+  const offset = doc.offsetAt(position);
+  const full = doc.getText();
+  const prefixRaw = full.slice(Math.max(0, offset - c.get('contextChars')), offset);
+  const suffix = full.slice(offset, offset + c.get('suffixChars'));
+  const cacheKey = doc.languageId + '|' + prefixRaw.slice(-500) + '|' + suffix.slice(0, 200) + '|' + knownStartUrl(extContext, doc);
+  if (cache.has(cacheKey)) return { text: cache.get(cacheKey), cached: true };
+
+  // One request at a time: parallel requests make Ollama use more memory (a common cause of GPU crashes).
+  while (currentRequest) {
+    await currentRequest.promise.catch(() => {});
+    if (token && token.isCancellationRequested) return { text: '', cancelled: true };
+    if (cache.has(cacheKey)) return { text: cache.get(cacheKey), cached: true };
+  }
+
+  const role = ctxEngine.fileRole(doc.fileName, doc.languageId);
+  let poSummary = '';
+  if (['test', 'fixtures', 'page-object'].includes(role)) poSummary = ctxEngine.summary(await pageObjects());
+  const task = tcTask(doc, position);
+  const dataDriven = /\breadExcel\b/.test(full) || /excel|data[- ]?driven|xlsx|each row/i.test(task);
+  const rootDir = wsFolder(doc) && wsFolder(doc).uri.fsPath;
+  const baseUrl = role === 'test' ? readBaseUrl(rootDir) : '';
+  const startUrl = role === 'test' && !baseUrl ? knownStartUrl(extContext, doc) : '';
+  const header = ctxEngine.header({ fileName: doc.fileName, languageId: doc.languageId, role, rulesFile: readRulesFile(doc), poSummary, task, dataDriven, startUrl });
+  const opts = await providerOpts();
+  const req = providers.complete(opts, header + prefixRaw, suffix);
+  currentRequest = req;
+  setStatus('loading');
+  const t0 = Date.now();
+  log(`→ request  file=${path.basename(doc.fileName)} role=${role} ${label || (manual ? '(manual)' : '')} model=${opts.provider === 'openai' ? opts.apiModel : opts.model}${task ? ' task="' + task + '"' : ''}`);
+  try {
+    const raw = await req.promise;
+    let cleaned = ctxEngine.stripHeaderEcho(raw, header);
+    if (role === 'test' || role === 'page-object') cleaned = guardTestCode(cleaned, { todoLocators: c.get('todoForGuessedLocators'), dropImports: true, tidy: c.get('tidyTests') && role === 'test', task, known: full + '\n' + JSON.stringify(ctxEngine.poElements(await pageObjects()).map((e) => e.locator.code)) });
+    // No baseURL in playwright.config → a relative goto can't run. Use the start URL we know.
+    if (role === 'test' && startUrl && !/\.goto\(/.test(prefixRaw)) {
+      cleaned = cleaned.replace(/(\.goto\(\s*)(['"`])(\/[^'"`]*)\2/, (m, a, q, p) => `${a}${q}${p === '/' ? startUrl : new URL(p, startUrl).toString()}${q}`);
+    }
+    let text = postProcess(cleaned, doc, position, suffix, role);
+    text = withImport(text, doc, position, full, role);
+    cache.set(cacheKey, text);
+    if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+    const n = text ? text.split('\n').length : 0;
+    lastResult = `${n} line(s) in ${((Date.now() - t0) / 1000).toFixed(1)}s`;
+    log(`← response ${lastResult} (model sent ${raw.split('\n').length} line(s))`);
+    if (c.get('logResponses')) log('  ' + (text || raw || '(empty)').split('\n').slice(0, 60).join('\n  '));
+    setStatus('idle');
+    return { text, cacheKey, offset, version: doc.version };
+  } catch (err) {
+    setStatus(String(err.message).includes('aborted') ? 'idle' : 'error');
+    if (!String(err.message).includes('aborted')) log('✖ error: ' + err.message);
+    return { text: '', error: err };
+  } finally {
+    if (currentRequest === req) currentRequest = null;
+  }
+}
+
+const provider = {
+  async provideInlineCompletionItems(doc, position, context, token) {
+    const c = cfg();
+    const manual = context.triggerKind === vscode.InlineCompletionTriggerKind.Invoke;
+    if (!c.get('enabled') && !manual) return;
+    if (c.get('disabledLanguages').includes(doc.languageId)) return;
+    const offset = doc.offsetAt(position);
+    const prefixRaw = doc.getText().slice(Math.max(0, offset - c.get('contextChars')), offset);
+    if (!manual && prefixRaw.trim().length < 3 && !['test-data', 'env', 'pw-config', 'ci'].includes(ctxEngine.fileRole(doc.fileName, doc.languageId))) return;
+
+    if (!manual) {
+      // quick cache check first, then debounce
+      const suffix = doc.getText().slice(offset, offset + c.get('suffixChars'));
+      const key = doc.languageId + '|' + prefixRaw.slice(-500) + '|' + suffix.slice(0, 200) + '|' + knownStartUrl(extContext, doc);
+      if (!cache.has(key)) {
+        await sleep(c.get('debounceMs'));
+        if (token.isCancellationRequested) return;
+      }
+    }
+    const r = await generate(doc, position, { manual, token });
+    if (!r.text) return;
+    if (token.isCancellationRequested) {
+      // The answer came after VS Code gave up waiting (you clicked or typed). Show it again if you're still in the same spot.
+      const ed = vscode.window.activeTextEditor;
+      if (ed && ed.document === doc && doc.version === r.version && doc.offsetAt(ed.selection.active) === r.offset) {
+        log(`  answer arrived late (${r.text.split('\n').length} line(s)) — showing it now`);
+        setTimeout(() => vscode.commands.executeCommand('editor.action.inlineSuggest.trigger'), 50);
+      } else {
+        log(`  finished after you moved on (${r.text.split('\n').length} line(s)) — saved. Put the cursor back and press Alt+\\, or use "✨ Write this test".`);
+        vscode.window.setStatusBarMessage('✨ GhostCoder: suggestion ready — put the cursor back and press Alt+\\', 8000);
+      }
+      return;
+    }
+    return [makeItem(r.text, position, doc)];
+  },
+};
+
+// ---------- "Write this test" (no ghost text — inserts directly) ----------
+
+const TC_LINE = /^\s*\/\/\s*((?:TC|[A-Z][A-Z0-9]+)[-_ ]?\d*)\s*[:\-–]\s*(.+?)\s*$/;
+
+function hasTestBelow(doc, line) {
+  for (let l = line + 1; l < Math.min(doc.lineCount, line + 4); l++) {
+    const t = doc.lineAt(l).text;
+    if (!t.trim()) continue;
+    return /^\s*(test|it)(\.\w+)?\s*\(|^\s*\/\*\*/.test(t);
+  }
+  return false;
+}
+
+async function writeTest(uri, line) {
+  const editor = vscode.window.activeTextEditor;
+  let doc = editor && editor.document;
+  if (uri) doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString()) || doc;
+  if (!doc) return;
+  if (line === undefined) {
+    const cur = editor.selection.active.line;
+    for (let l = cur; l >= Math.max(0, cur - 3); l--) if (TC_LINE.test(doc.lineAt(l).text)) { line = l; break; }
+  }
+  if (line === undefined) {
+    return vscode.window.showInformationMessage('GhostCoder: put the cursor on a comment like  // TC-104: login fails with wrong password  and try again.');
+  }
+  const title = doc.lineAt(line).text.trim();
+  // Generate on a fresh empty line under the comment (models then start new code instead of continuing the comment).
+  if (line + 1 >= doc.lineCount || doc.lineAt(line + 1).text.trim() !== '') {
+    const e0 = new vscode.WorkspaceEdit();
+    e0.insert(doc.uri, doc.lineAt(line).range.end, '\n');
+    await vscode.workspace.applyEdit(e0);
+  }
+  const position = new vscode.Position(line + 1, 0);
+  const r = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: `GhostCoder: writing ${title.replace(/^\/\/\s*/, '')}…`, cancellable: true },
+    (_p, token) => generate(doc, position, { manual: true, token, label: '(write test)' })
+  );
+  if (!r.text) {
+    if (r.error) vscode.window.showErrorMessage('GhostCoder: ' + r.error.message.slice(0, 200));
+    else if (!r.cancelled) vscode.window.showWarningMessage('GhostCoder: the model returned nothing. Try again, or use a bigger model.');
+    return;
+  }
+  if (doc.lineAt(line).text.trim() !== title) return vscode.window.showWarningMessage('GhostCoder: the comment line changed while writing — try again.');
+  const text = r.text.replace(/^\n+/, '') + '\n';
+  const edit = new vscode.WorkspaceEdit();
+  edit.insert(doc.uri, position, text);
+  await vscode.workspace.applyEdit(edit);
+  await afterAccept(doc);
+  const ed = await vscode.window.showTextDocument(doc, { preview: false });
+  const last = Math.min(doc.lineCount - 1, line + text.split('\n').length + 20);
+  ed.revealRange(new vscode.Range(line, 0, last, 0), vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+  log(`  inserted ${text.split('\n').length - 1} line(s) below "${title}"`);
+}
+
+// Repairs tests that are already in the file (written by an older version or by another tool).
+ function needsShapeFix(text) {
+  return text.split(/\r?\n/).some((l) => /^\s*\/\/\s*(File: .+\((test|code|utils)\)|Shape: |Existing page objects:|Every test must assert)/.test(l)) ||
+    /^[ \t]*(?:test\.)?describe\([^\n]*async\s*\(\s*\{[^}]*\bpage\b/m.test(text) ||
+    /^[ \t]*test\.step\(/m.test(text) ||
+    /\S[ \t]*\/\/\s*(?:TC|[A-Z][A-Z0-9]+)[-_ ]?\d+\s*[:\-–]/.test(text);
+}
+
+async function fixTestStructure(doc) {
+  doc = doc || (vscode.window.activeTextEditor && vscode.window.activeTextEditor.document);
+  if (!doc) return;
+  const before = doc.getText();
+  const imports = (before.match(/^(?:import[^\n]*|const\s*\{[^}]*\}\s*=\s*require\([^\n]*)\n/gm) || []).join('');
+  let fixed = tidyTest(fixShape(ctxEngine.stripHeaderEcho(before.replace(/\r\n/g, '\n')), ''));
+  if (/\r\n/.test(before)) fixed = fixed.replace(/\n/g, '\r\n');
+  if (!fixed.endsWith('\n')) fixed += '\n';
+  if (fixed === before) return vscode.window.showInformationMessage('GhostCoder: test structure already looks fine.');
+  await applyMinimal(doc, fixed);
+  if (imports && !doc.getText().includes(imports.split('\n')[0])) log('  note: import lines changed during repair — check the top of the file');
+  await afterAccept(doc);
+  vscode.window.showInformationMessage('GhostCoder: repaired the test (describe → test, await test.step, removed repeated TC comments and empty steps). Undo with Ctrl+Z if needed.');
+}
+
+async function afterAccept(doc) {
+  await sleep(50);
+  if (cfg().get('autoImport')) await ensurePlaywrightImport(doc);
+  await tidyTopComment(doc);
+  if (cfg().get('autoTestCases')) await addTestCases(doc, { quiet: true });
+  lensEmitter.fire();
+}
+
+// If the cursor is on / right after a "// TC-104: title" comment, tell the model exactly what to write.
+function tcTask(doc, position) {
+  if (ctxEngine.fileRole(doc.fileName, doc.languageId) !== 'test') return '';
+  for (let l = position.line; l >= Math.max(0, position.line - 2); l--) {
+    const t = doc.lineAt(l).text;
+    if (l === position.line && t.slice(position.character).trim()) return '';
+    const m = t.match(/^\s*\/\/\s*((?:TC|[A-Z][A-Z0-9]+)[-_ ]?\d*)\s*[:\-–]\s*(.+?)\s*$/);
+    if (m) return `${m[1]}: ${m[2]}`;
+    if (t.trim() && l !== position.line) return '';
+  }
+  return '';
+}
+
+// Show the Playwright import inside the grey text when the file has none yet and only comments are above the cursor.
+function withImport(text, doc, position, full, role) {
+  if (!text || role !== 'test' || !cfg().get('autoImport')) return text;
+  if (/['"]@playwright\/test['"]/.test(full) || !/\b(test|expect)\s*[.(]/.test(text)) return text;
+  const above = full.slice(0, doc.offsetAt(position));
+  const onlyComments = above.split('\n').every((l) => !l.trim() || /^\s*(\/\/|\/\*|\*)/.test(l));
+  if (!onlyComments) return text; // import will be added at the top after you accept
+  const uses = ['test', 'expect'].filter((w) => new RegExp('\\b' + w + '\\s*[.(]').test(text));
+  const line = moduleStyle(doc) === 'cjs'
+    ? `const { ${uses.join(', ')} } = require('@playwright/test');`
+    : `import { ${uses.join(', ')} } from '@playwright/test';`;
+  const midLine = doc.lineAt(position.line).text.slice(0, position.character).trim().length > 0;
+  return (midLine ? '\n' : '') + line + '\n\n' + text.replace(/^\n+/, '');
+}
+
+function moduleStyle(doc) {
+  const text = doc.getText();
+  if (/\.(tsx?|mjs)$/.test(doc.fileName) || /^\s*import\s/m.test(text)) return 'esm';
+  if (/\brequire\(/.test(text) || /\.cjs$/.test(doc.fileName)) return 'cjs';
+  const root = wsFolder(doc);
+  try { if (root && JSON.parse(fs.readFileSync(path.join(root.uri.fsPath, 'package.json'), 'utf8')).type === 'module') return 'esm'; } catch { /* none */ }
+  return 'cjs';
+}
+
+// Add "import { test, expect } from '@playwright/test'" when a test file uses them without importing.
+async function ensurePlaywrightImport(doc) {
+  const text = doc.getText();
+  if (/['"]@playwright\/test['"]/.test(text)) return false;
+  if (!/\b(test|expect)\s*[.(]/.test(text)) return false;
+  const uses = ['test', 'expect'].filter((w) => new RegExp('\\b' + w + '\\s*[.(]').test(text));
+  const line = moduleStyle(doc) === 'cjs'
+    ? `const { ${uses.join(', ')} } = require('@playwright/test');\n`
+    : `import { ${uses.join(', ')} } from '@playwright/test';\n`;
+  let at = 0;
+  const first = text.match(/^(#!.*\n|(['"])use strict\2;?\s*\n)/);
+  if (first) at = first[0].length;
+  const edit = new vscode.WorkspaceEdit();
+  edit.insert(doc.uri, doc.positionAt(at), line + (text.slice(at).startsWith('\n') ? '' : '\n'));
+  await vscode.workspace.applyEdit(edit);
+  log('  added Playwright import line');
+  return true;
+}
+
+// "// TC-104: …" followed by import lines → imports first, then the comment (so it stays attached to its test).
+async function tidyTopComment(doc) {
+  const text = doc.getText();
+  const m = text.match(/^((?:[ \t]*\/\/[^\n]*\n)+)((?:[ \t]*(?:import\s[^\n]*|const\s*\{[^}]*\}\s*=\s*require\([^\n]*)\n)+)\n*/);
+  if (!m || !/\/\/\s*(TC|[A-Z][A-Z0-9]+)[-_ ]?\d*\s*[:\-–]/.test(m[1])) return;
+  await applyMinimal(doc, m[2] + '\n' + m[1] + text.slice(m[0].length));
+}
+
+function makeItem(text, position, doc) {
+  const item = new vscode.InlineCompletionItem(text, new vscode.Range(position, position));
+  // After a test is accepted in a spec file: add the Playwright import if missing, and the plain-English test case.
+  if (ctxEngine.fileRole(doc.fileName, doc.languageId) === 'test' && /\b(test|it)\s*\(|expect\(/.test(text)) {
+    item.command = { command: 'ghostcoder._afterAccept', title: '', arguments: [doc.uri] };
+  }
+  return item;
+}
+
+// ---------- plain-English test cases ----------
+
+// Apply a new full text as one minimal edit (keeps cursor/undo sane).
+async function applyMinimal(doc, newText) {
+  const old = doc.getText();
+  if (old === newText) return false;
+  let s = 0;
+  while (s < old.length && s < newText.length && old[s] === newText[s]) s++;
+  let eo = old.length, en = newText.length;
+  while (eo > s && en > s && old[eo - 1] === newText[en - 1]) { eo--; en--; }
+  const edit = new vscode.WorkspaceEdit();
+  edit.replace(doc.uri, new vscode.Range(doc.positionAt(s), doc.positionAt(eo)), newText.slice(s, en));
+  return vscode.workspace.applyEdit(edit);
+}
+
+async function addTestCases(doc, { quiet = false } = {}) {
+  doc = doc || (vscode.window.activeTextEditor && vscode.window.activeTextEditor.document);
+  if (!doc) return;
+  const r = tc.upsertBlocks(doc.getText());
+  await applyMinimal(doc, r.text);
+  if (!quiet) {
+    vscode.window.showInformationMessage(
+      r.added || r.refreshed
+        ? `GhostCoder: ${r.added} test case(s) added, ${r.refreshed} refreshed in plain English.`
+        : 'GhostCoder: no test() blocks found in this file.'
+    );
+  }
+}
+
+async function exportTestCases() {
+  const root = vscode.workspace.workspaceFolders?.[0];
+  const active = vscode.window.activeTextEditor && vscode.window.activeTextEditor.document;
+  const scope = await vscode.window.showQuickPick(
+    [
+      ...(active ? [{ label: 'Current file', description: path.basename(active.fileName), v: 'file' }] : []),
+      ...(root ? [{ label: 'All test files in the workspace', description: '*.spec / *.test', v: 'all' }] : []),
+    ],
+    { title: 'GhostCoder: export plain-English test cases' }
+  );
+  if (!scope) return;
+  let files = [];
+  if (scope.v === 'file') files = [active.uri];
+  else files = await vscode.workspace.findFiles('**/*.{spec,test}.{ts,js,mjs,cjs,tsx,jsx}', EXCLUDE, 2000);
+  const cases = [];
+  for (const u of files) {
+    const text = scope.v === 'file' ? active.getText() : fs.readFileSync(u.fsPath, 'utf8');
+    const rel = root ? path.relative(root.uri.fsPath, u.fsPath).replace(/\\/g, '/') : path.basename(u.fsPath);
+    cases.push(...tc.collect(text, rel));
+  }
+  if (!cases.length) return vscode.window.showWarningMessage('GhostCoder: no tests found to export.');
+  const outDir = root ? path.join(root.uri.fsPath, 'test-cases') : path.dirname(active.fileName);
+  fs.mkdirSync(outDir, { recursive: true });
+  const base = scope.v === 'file' ? path.basename(active.fileName).replace(/\.(spec|test)?\.?[cm]?[jt]sx?$/, '') : 'all-test-cases';
+  const csv = path.join(outDir, `${base}.csv`);
+  const md = path.join(outDir, `${base}.md`);
+  fs.writeFileSync(csv, tc.toCsv(cases), 'utf8');
+  fs.writeFileSync(md, tc.toMarkdown(cases, `Test cases — ${base}`), 'utf8');
+  const a = await vscode.window.showInformationMessage(
+    `GhostCoder: exported ${cases.length} test case(s) to test-cases/${base}.csv (opens in Excel) and .md`,
+    'Open CSV folder', 'Open Markdown'
+  );
+  if (a === 'Open CSV folder') vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(csv));
+  if (a === 'Open Markdown') vscode.window.showTextDocument(await vscode.workspace.openTextDocument(md));
+}
+
+// ---------- CodeLens on test files ----------
+
+const lensEmitter = new vscode.EventEmitter();
+const codeLens = {
+  onDidChangeCodeLenses: lensEmitter.event,
+  provideCodeLenses(doc) {
+    if (!cfg().get('codeLens')) return [];
+    const role = ctxEngine.fileRole(doc.fileName, doc.languageId);
+    const text = doc.getText();
+    const lenses = [];
+    const top = new vscode.Range(0, 0, 0, 0);
+    if (role === 'test') {
+      for (let l = 0; l < doc.lineCount; l++) {
+        if (TC_LINE.test(doc.lineAt(l).text) && !hasTestBelow(doc, l)) {
+          lenses.push(new vscode.CodeLens(new vscode.Range(l, 0, l, 0), { title: '✨ Write this test (Ctrl+Alt+G)', command: 'ghostcoder.writeTest', arguments: [doc.uri, l] }));
+        }
+      }
+      const n = findTodos(text).length;
+      if (n) lenses.push(new vscode.CodeLens(top, { title: `🔍 Resolve ${n} dummy locator${n > 1 ? 's' : ''}`, command: 'ghostcoder.resolveLocators' }));
+      else if (/(?:this\.)?page\.(?:getBy\w+|locator)\([^)]*\)[^;\n]*\.(?:fill|click|check|press|selectOption)\(/.test(text)) lenses.push(new vscode.CodeLens(top, { title: '✔ Check locators in browser', command: 'ghostcoder.resolveLocators' }));
+      if (needsStartUrl(doc)) lenses.push(new vscode.CodeLens(top, { title: '🌐 Fix start URL', command: 'ghostcoder.fixStartUrl' }));
+      if (needsShapeFix(text)) lenses.push(new vscode.CodeLens(top, { title: '🩹 Fix test structure', command: 'ghostcoder.fixTestStructure' }));
+      if (needsExcelSetup(doc)) lenses.push(new vscode.CodeLens(top, { title: '📊 Create Excel data + reader', command: 'ghostcoder.createExcelData' }));
+      if (tc.parseTests(text).length) {
+        lenses.push(new vscode.CodeLens(top, { title: '📝 Plain-English test cases', command: 'ghostcoder.addTestCases' }));
+        lenses.push(new vscode.CodeLens(top, { title: '📤 Export to Excel/Markdown', command: 'ghostcoder.exportTestCases' }));
+      }
+    } else if (role === 'page-object') {
+      const n = findTodos(text).length;
+      if (n) lenses.push(new vscode.CodeLens(top, { title: `🔍 Resolve ${n} dummy locator${n > 1 ? 's' : ''}`, command: 'ghostcoder.resolveLocators' }));
+    }
+    return lenses;
+  },
+};
+
+// ---------- commands ----------
+
+async function checkModel() {
+  const o = await providerOpts();
+  const where = o.provider === 'openai' ? o.apiBaseUrl : o.ollamaUrl;
+  const model = o.provider === 'openai' ? o.apiModel : o.model;
+  try {
+    const r = await providers.check(o);
+    if (r.hasModel) {
+      vscode.window.showInformationMessage(`GhostCoder: connected to ${where} and "${model}" is available. You're ready.`);
+      setStatus('idle');
+    } else if (o.provider === 'openai') {
+      vscode.window.showWarningMessage(`GhostCoder: connected, but model "${model}" was not in the list. Check the "ghostcoder.apiModel" setting.`);
+    } else {
+      const pick = await vscode.window.showWarningMessage(`GhostCoder: Ollama is running, but "${model}" is not installed. Run: ollama pull ${model}`, 'Copy command');
+      if (pick) vscode.env.clipboard.writeText(`ollama pull ${model}`);
+    }
+  } catch (e) {
+    vscode.window.showErrorMessage(
+      o.provider === 'openai'
+        ? `GhostCoder: cannot reach ${where}. Check the URL and your API key ("GhostCoder: Set API Key"). (${e.message})`
+        : `GhostCoder: cannot reach Ollama at ${where}. Start Ollama from the Start menu (or run "ollama serve"). (${e.message})`
+    );
+    setStatus('error');
+  }
+}
+
+// ---------- diagnose ----------
+
+const KNOWN_AI = ['github.copilot', 'github.copilot-chat', 'tabnine.tabnine-vscode', 'codeium.codeium', 'continue.continue',
+  'visualstudioexptteam.vscodeintellicode', 'amazonwebservices.amazon-q-vscode', 'amazonwebservices.aws-toolkit-vscode',
+  'supermaven.supermaven', 'sourcegraph.cody-ai', 'blackboxapp.blackbox', 'rjmacarthy.twinny', 'ex3ndr.llama-coder',
+  'google.geminicodeassist', 'qodo.qodo-gen', 'codium.codium', 'tabbyml.vscode-tabby', 'bito.bito', 'askcodi.askcodi-vscode'];
+
+async function diagnose() {
+  logChannel.show(true);
+  const L = (m) => logChannel.appendLine(m);
+  L('');
+  L('================ GhostCoder diagnosis ================');
+  const me = vscode.extensions.getExtension('thennarasu.ghostcoder-local');
+  L(`GhostCoder version: ${me ? me.packageJSON.version : '?'}   enabled: ${cfg().get('enabled')}`);
+  const ed = vscode.window.activeTextEditor;
+  if (ed) {
+    const role = ctxEngine.fileRole(ed.document.fileName, ed.document.languageId);
+    L(`Active file: ${path.basename(ed.document.fileName)}  language=${ed.document.languageId}  detected type=${role}`);
+    if (role !== 'test' && /typescript|javascript/.test(ed.document.languageId)) {
+      L('  ⚠ Not detected as a TEST file, so the test rules / TODO locators / auto TC are off for it.');
+      L('    Name it *.spec.ts or *.test.ts (or put it in a tests/ or e2e/ folder) and save it.');
+    }
+    if (ed.document.isUntitled) L('  ⚠ File is not saved yet (Untitled). Save it as e.g. tests/login.spec.ts.');
+  }
+  const inline = vscode.workspace.getConfiguration('editor').get('inlineSuggest.enabled');
+  L(`VS Code "Editor › Inline Suggest: Enabled": ${inline}${inline === false ? '   ⚠ must be ON for ghost text' : ''}`);
+
+  const others = vscode.extensions.all.filter((e) => {
+    const id = e.id.toLowerCase();
+    if (id === 'thennarasu.ghostcoder-local') return false;
+    const cats = (e.packageJSON.categories || []).map((c) => String(c).toLowerCase());
+    if (['anthropic.claude-code', 'typescriptteam.jsts-chat-features'].includes(id)) return false; // chat tools, no ghost text
+    return KNOWN_AI.includes(id) || cats.includes('ai') || (cats.includes('machine learning') && !e.packageJSON.isBuiltin);
+  });
+  if (others.length) {
+    L('Other AI extensions installed (they also show ghost text, and VS Code shows only ONE suggestion at a time):');
+    others.forEach((e) => L(`  • ${e.packageJSON.displayName || e.id} (${e.id})${e.isActive ? '  — active' : ''}`));
+    L('  Tip: hover over the grey text — a small toolbar shows "1/2" with arrows to switch between suggestions (Alt+] / Alt+[).');
+  } else L('Other AI completion extensions: none found.');
+  const cop = vscode.workspace.getConfiguration('github.copilot').get('enable');
+  if (cop !== undefined) L(`github.copilot.enable: ${JSON.stringify(cop)}`);
+
+  const o = await providerOpts();
+  try {
+    const r = await providers.check(o);
+    L(`Model server: OK (${o.provider === 'openai' ? o.apiBaseUrl : o.ollamaUrl})  model "${o.provider === 'openai' ? o.apiModel : o.model}" installed: ${r.hasModel}`);
+    if (!r.hasModel) L(`  ⚠ Run: ollama pull ${o.model}`);
+  } catch (e) {
+    L(`Model server: NOT reachable — ${e.message}`);
+    L('  Start Ollama from the Start menu (llama icon near the clock), then run this again.');
+  }
+
+  L('Live test: asking the model to write a test for "// TC-001: login fails with wrong password" …');
+  try {
+    const header = ctxEngine.header({ fileName: 'login.spec.ts', languageId: 'typescript', role: 'test', rulesFile: '', poSummary: '', task: 'TC-001: login fails with wrong password' });
+    const t0 = Date.now();
+    const raw0 = await providers.complete(o, header + "import { test, expect } from '@playwright/test';\n\n// TC-001: login fails with wrong password\n", '').promise;
+    const raw = guardTestCode(raw0, { todoLocators: cfg().get('todoForGuessedLocators'), dropImports: true, tidy: cfg().get('tidyTests') });
+    const lines = raw.trim().split('\n');
+    L(`  answered in ${((Date.now() - t0) / 1000).toFixed(1)}s with ${lines.length} line(s):`);
+    lines.slice(0, 25).forEach((l) => L('  | ' + l));
+    if (lines.length < 4) L('  ⚠ Very short answer. Try a bigger model: ollama pull qwen2.5-coder:7b  and set "GhostCoder: Model" to qwen2.5-coder:7b');
+  } catch (e) {
+    L('  ✖ ' + e.message);
+    if (providers.isRunnerCrash(e)) {
+      L('  → Ollama\'s model process crashed. This is an Ollama/GPU problem, not GhostCoder. Trying again on CPU only…');
+      try {
+        const t1 = Date.now();
+        const raw2 = await providers.complete({ ...o, gpuMode: 'cpu' }, "// TC-001: login fails with wrong password\n", '').promise;
+        L(`  ✔ CPU mode works (${((Date.now() - t1) / 1000).toFixed(1)}s, ${raw2.trim().split('\n').length} lines). Set "GhostCoder: Ollama Device" = cpu (GhostCoder also switches automatically).`);
+      } catch (e2) {
+        L('  ✖ CPU mode also failed: ' + e2.message);
+        L('  → Update Ollama (ollama.com/download), restart it, and test in a terminal: ollama run ' + o.model + ' "hello"');
+        L('    Ollama log: %LOCALAPPDATA%\\Ollama\\server.log (look for "error", "out of memory", "exit status").');
+      }
+    }
+  }
+  if (providers.state.cpuFallback) L('Note: running on CPU because Ollama crashed on the GPU on this computer before. (Setting "Ollama Device" = gpu tries the GPU again.)');
+  L('======================================================');
+
+  const copilot = others.find((e) => e.id.toLowerCase().startsWith('github.copilot'));
+  if (copilot) {
+    const a = await vscode.window.showInformationMessage(
+      'GitHub Copilot is installed and may be showing its own one-line suggestion instead of GhostCoder\'s. Turn off Copilot\'s inline suggestions for this workspace?',
+      'Turn off for this workspace', 'Keep both'
+    );
+    if (a === 'Turn off for this workspace') {
+      await vscode.workspace.getConfiguration('github.copilot').update('enable', { '*': false }, vscode.ConfigurationTarget.Workspace);
+      vscode.window.showInformationMessage('Copilot inline suggestions are off in this workspace (setting github.copilot.enable). You can turn them back on in Settings.');
+    }
+  }
+}
+
+// ---------- activate ----------
+
+function activate(context) {
+  extContext = context;
+  logChannel = vscode.window.createOutputChannel('GhostCoder');
+  context.subscriptions.push(logChannel);
+  log(`GhostCoder ${context.extension ? context.extension.packageJSON.version : ''} activated`);
+  statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  statusItem.command = 'ghostcoder.toggle';
+  statusItem.show();
+  setStatus('idle');
+
+  const poEls = async () => ctxEngine.poElements(await pageObjects());
+  const afterResolve = async (doc) => {
+    poIndex.at = 0;
+    if (cfg().get('autoTestCases')) await addTestCases(doc, { quiet: true });
+    lensEmitter.fire();
+  };
+
+  context.subscriptions.push(
+    statusItem,
+    vscode.languages.registerInlineCompletionItemProvider({ pattern: '**' }, provider),
+    vscode.languages.registerCodeLensProvider({ pattern: '**/*.{ts,js,mjs,cjs,tsx,jsx}' }, codeLens),
+
+    vscode.commands.registerCommand('ghostcoder.toggle', async () => {
+      const now = !cfg().get('enabled');
+      await cfg().update('enabled', now, vscode.ConfigurationTarget.Global);
+      setStatus('idle');
+      vscode.window.setStatusBarMessage(`GhostCoder ${now ? 'ON' : 'OFF'}`, 2000);
+    }),
+    vscode.commands.registerCommand('ghostcoder.trigger', () => vscode.commands.executeCommand('editor.action.inlineSuggest.trigger')),
+    vscode.commands.registerCommand('ghostcoder.checkModel', checkModel),
+    vscode.commands.registerCommand('ghostcoder.diagnose', diagnose),
+    vscode.commands.registerCommand('ghostcoder.showLog', () => logChannel.show(true)),
+    vscode.commands.registerCommand('ghostcoder.resolveLocators', () => { logChannel.show(true); return resolveLocators(context, poEls, afterResolve, log); }),
+    vscode.commands.registerCommand('ghostcoder.capturePage', () => capturePageObject(context, log).then(() => { poIndex.at = 0; })),
+    vscode.commands.registerCommand('ghostcoder.resetBrowserPermission', async () => {
+      await context.workspaceState.update('ghostcoder.browserAllowed', false);
+      for (const k of context.workspaceState.keys ? context.workspaceState.keys() : []) if (k.startsWith('ghostcoder.url:')) await context.workspaceState.update(k, undefined);
+      vscode.window.showInformationMessage('GhostCoder: browser permission and remembered page URLs cleared for this project.');
+    }),
+    vscode.commands.registerCommand('ghostcoder.addTestCases', () => addTestCases()),
+    vscode.commands.registerCommand('ghostcoder.exportTestCases', exportTestCases),
+    vscode.commands.registerCommand('ghostcoder.createExcelData', createExcelData),
+    vscode.commands.registerCommand('ghostcoder.setApiKey', async () => {
+      const key = await vscode.window.showInputBox({ title: 'GhostCoder: API key', prompt: 'Stored in VS Code secret storage, never in settings files.', password: true, ignoreFocusOut: true });
+      if (key === undefined) return;
+      await context.secrets.store('ghostcoder.apiKey', key.trim());
+      vscode.window.showInformationMessage('GhostCoder: API key saved securely.');
+    }),
+    vscode.commands.registerCommand('ghostcoder._afterAccept', async (uri) => {
+      const doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+      if (doc) await afterAccept(doc);
+    }),
+    vscode.commands.registerCommand('ghostcoder.writeTest', (uri, line) => writeTest(uri, line)),
+    vscode.commands.registerCommand('ghostcoder.fixTestStructure', () => fixTestStructure()),
+    vscode.commands.registerCommand('ghostcoder.fixStartUrl', () => fixStartUrl(context, null, log)),
+
+    vscode.workspace.onDidSaveTextDocument((d) => {
+      if (ctxEngine.fileRole(d.fileName, d.languageId) === 'page-object') poIndex.at = 0;
+    }),
+    vscode.workspace.onDidChangeTextDocument(() => lensEmitter.fire()),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('ghostcoder.ollamaDevice') && cfg().get('ollamaDevice') === 'gpu') {
+        providers.state.cpuFallback = false;
+        context.globalState.update('ghostcoder.gpuCrashed', false);
+      }
+      if (e.affectsConfiguration('ghostcoder')) { cache.clear(); setStatus('idle'); }
+    })
+  );
+
+  // Start on CPU if the GPU crashed here before (unless the user forces "gpu").
+  if (context.globalState.get('ghostcoder.gpuCrashed') && cfg().get('ollamaDevice') !== 'gpu') providers.state.cpuFallback = true;
+  // Check the server, then load the model in the background so the first suggestion is fast.
+  providerOpts()
+    .then(async (o) => {
+      await providers.check(o);
+      setStatus('idle');
+      if (cfg().get('warmUp') && o.provider === 'ollama') {
+        const t0 = Date.now();
+        log(`warming up ${o.model} on ${o.gpuMode === 'cpu' || providers.state.cpuFallback ? 'CPU' : 'GPU/auto'}…`);
+        await providers.warmUp(o).then(() => log(`model ready in ${((Date.now() - t0) / 1000).toFixed(1)}s`)).catch((e) => log('warm-up skipped: ' + e.message.slice(0, 100)));
+      }
+    })
+    .catch(() => setStatus('error'));
+}
+
+function deactivate() {
+  if (currentRequest) currentRequest.abort();
+}
+
+module.exports = { activate, deactivate };

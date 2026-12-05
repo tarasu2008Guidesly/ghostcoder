@@ -1,0 +1,308 @@
+{
+  "name": "ghostcoder-local",
+  "displayName": "GhostCoder for QA",
+  "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API.",
+  "version": "0.3.2",
+  "publisher": "thennarasu",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Machine Learning",
+    "Testing",
+    "Other"
+  ],
+  "keywords": [
+    "ai",
+    "completion",
+    "ollama",
+    "playwright",
+    "qa",
+    "test automation",
+    "locators",
+    "page object",
+    "test cases",
+    "excel",
+    "data-driven"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "ghostcoder.toggle",
+        "title": "GhostCoder: Toggle On/Off"
+      },
+      {
+        "command": "ghostcoder.trigger",
+        "title": "GhostCoder: Suggest Now"
+      },
+      {
+        "command": "ghostcoder.writeTest",
+        "title": "GhostCoder: Write Test for TC Comment"
+      },
+      {
+        "command": "ghostcoder.fixTestStructure",
+        "title": "GhostCoder: Fix Test Structure"
+      },
+      {
+        "command": "ghostcoder.fixStartUrl",
+        "title": "GhostCoder: Fix Start URL"
+      },
+      {
+        "command": "ghostcoder.checkModel",
+        "title": "GhostCoder: Check Model Connection"
+      },
+      {
+        "command": "ghostcoder.diagnose",
+        "title": "GhostCoder: Diagnose (why no suggestion?)"
+      },
+      {
+        "command": "ghostcoder.showLog",
+        "title": "GhostCoder: Show Log"
+      },
+      {
+        "command": "ghostcoder.resolveLocators",
+        "title": "GhostCoder: Resolve Dummy Locators (open browser / scan code)"
+      },
+      {
+        "command": "ghostcoder.capturePage",
+        "title": "GhostCoder: Capture Page \u2192 Page Object"
+      },
+      {
+        "command": "ghostcoder.addTestCases",
+        "title": "GhostCoder: Add Plain-English Test Cases"
+      },
+      {
+        "command": "ghostcoder.exportTestCases",
+        "title": "GhostCoder: Export Test Cases (Excel CSV + Markdown)"
+      },
+      {
+        "command": "ghostcoder.createExcelData",
+        "title": "GhostCoder: Create Excel Test Data + Reader Utility"
+      },
+      {
+        "command": "ghostcoder.setApiKey",
+        "title": "GhostCoder: Set API Key"
+      },
+      {
+        "command": "ghostcoder._afterAccept",
+        "title": "GhostCoder: internal"
+      },
+      {
+        "command": "ghostcoder.resetBrowserPermission",
+        "title": "GhostCoder: Reset Browser Permission & Remembered URLs"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "ghostcoder.trigger",
+        "key": "alt+\\",
+        "mac": "alt+\\",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "ghostcoder.writeTest",
+        "key": "ctrl+alt+g",
+        "mac": "cmd+alt+g",
+        "when": "editorTextFocus"
+      }
+    ],
+    "configuration": {
+      "title": "GhostCoder for QA",
+      "properties": {
+        "ghostcoder.provider": {
+          "type": "string",
+          "enum": [
+            "ollama",
+            "openai"
+          ],
+          "enumDescriptions": [
+            "Local Ollama model (free, private)",
+            "Any OpenAI-compatible API: LM Studio, OpenAI, Groq, OpenRouter\u2026"
+          ],
+          "default": "ollama",
+          "description": "Where suggestions come from."
+        },
+        "ghostcoder.apiBaseUrl": {
+          "type": "string",
+          "default": "http://localhost:1234/v1",
+          "description": "Base URL for the OpenAI-compatible API (provider = openai). LM Studio default shown."
+        },
+        "ghostcoder.apiModel": {
+          "type": "string",
+          "default": "qwen2.5-coder-7b-instruct",
+          "description": "Model name for the OpenAI-compatible API. Set the key with \"GhostCoder: Set API Key\"."
+        },
+        "ghostcoder.autoTestCases": {
+          "type": "boolean",
+          "default": true,
+          "description": "After you accept a generated test, add/refresh its plain-English test case comment block."
+        },
+        "ghostcoder.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Resolve locators / Plain-English test cases / Export links at the top of test files."
+        },
+        "ghostcoder.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Turn automatic ghost-text suggestions on or off."
+        },
+        "ghostcoder.ollamaUrl": {
+          "type": "string",
+          "default": "http://localhost:11434",
+          "description": "Address of your local Ollama server."
+        },
+        "ghostcoder.model": {
+          "type": "string",
+          "default": "qwen2.5-coder:1.5b",
+          "description": "Ollama model to use. It must support fill-in-the-middle (e.g. qwen2.5-coder:1.5b, qwen2.5-coder:7b, deepseek-coder-v2:16b, codellama:7b-code, starcoder2:3b)."
+        },
+        "ghostcoder.maxLines": {
+          "type": "number",
+          "default": 40,
+          "minimum": 1,
+          "maximum": 200,
+          "description": "Maximum number of lines in one suggestion."
+        },
+        "ghostcoder.maxTokens": {
+          "type": "number",
+          "default": 600,
+          "description": "Maximum tokens the model may generate per suggestion."
+        },
+        "ghostcoder.debounceMs": {
+          "type": "number",
+          "default": 600,
+          "description": "Wait this long after you stop typing before asking the model."
+        },
+        "ghostcoder.temperature": {
+          "type": "number",
+          "default": 0.2,
+          "description": "Lower = more predictable code, higher = more creative."
+        },
+        "ghostcoder.contextChars": {
+          "type": "number",
+          "default": 6000,
+          "description": "How many characters of code before the cursor to send as context."
+        },
+        "ghostcoder.suffixChars": {
+          "type": "number",
+          "default": 2000,
+          "description": "How many characters of code after the cursor to send as context."
+        },
+        "ghostcoder.useRulesFile": {
+          "type": "boolean",
+          "default": true,
+          "description": "If .ghostcoder-rules.md exists in the workspace root, send it as hidden context (your coding conventions)."
+        },
+        "ghostcoder.disabledLanguages": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "plaintext",
+            "markdown",
+            "scminput"
+          ],
+          "description": "Language IDs where GhostCoder stays quiet."
+        },
+        "ghostcoder.autoImport": {
+          "type": "boolean",
+          "default": true,
+          "description": "After you accept a generated test, add the @playwright/test import line if the file doesn't have it."
+        },
+        "ghostcoder.logResponses": {
+          "type": "boolean",
+          "default": false,
+          "description": "Write the full text of every suggestion to the GhostCoder log (View \u2192 Output \u2192 GhostCoder)."
+        },
+        "ghostcoder.ollamaDevice": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "gpu",
+            "cpu"
+          ],
+          "enumDescriptions": [
+            "Use the GPU; if the model crashes, switch to CPU automatically",
+            "Always GPU (no fallback)",
+            "Always CPU (most stable, a bit slower)"
+          ],
+          "default": "auto",
+          "description": "Where Ollama runs the model."
+        },
+        "ghostcoder.ollamaContext": {
+          "type": "number",
+          "default": 4096,
+          "description": "Model context size in tokens (lower = less memory)."
+        },
+        "ghostcoder.todoForGuessedLocators": {
+          "type": "boolean",
+          "default": true,
+          "description": "In test files, turn CSS/XPath selectors the model guessed (e.g. input[name=\"username\"]) into TODO locators, so 'Resolve dummy locators' replaces them with real, verified ones."
+        },
+        "ghostcoder.tidyTests": {
+          "type": "boolean",
+          "default": true,
+          "description": "In test files, turn '// Step 1: \u2026' comments into test.step blocks, remove page.close(), and change example.com URLs into paths (so baseURL from playwright.config is used)."
+        },
+        "ghostcoder.ollamaKeepAlive": {
+          "type": "string",
+          "default": "30m",
+          "description": "How long Ollama keeps the model in memory after a suggestion (e.g. 30m, 2h). Longer = no reload wait."
+        },
+        "ghostcoder.warmUp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Load the model in the background when VS Code starts, so the first suggestion is fast."
+        },
+        "ghostcoder.askWhenUnsure": {
+          "type": "boolean",
+          "default": false,
+          "description": "Resolve: when a dummy locator has no clear match, show a list to pick from. Off = fully automatic (unmatched ones stay TODO and you can pick them at the end)."
+        },
+        "ghostcoder.autoScanCode": {
+          "type": "boolean",
+          "default": true,
+          "description": "Resolve: also read the app's source code (if it is in this workspace) for test IDs, validation rules and error messages."
+        },
+        "ghostcoder.autoSavePageObject": {
+          "type": "boolean",
+          "default": true,
+          "description": "Resolve: save the captured locators as a Page Object file (never overwrites an existing one)."
+        },
+        "ghostcoder.captureHeadless": {
+          "type": "boolean",
+          "default": false,
+          "description": "Resolve: run the capture browser hidden. Off = you can watch it run the test steps."
+        }
+      }
+    },
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "ghostcoder._afterAccept",
+          "when": "false"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "ghostcoder.resolveLocators",
+          "group": "ghostcoder@1",
+          "when": "resourceFilename =~ /\\.(spec|test|page)\\.[jt]s$/"
+        },
+        {
+          "command": "ghostcoder.addTestCases",
+          "group": "ghostcoder@2",
+          "when": "resourceFilename =~ /\\.(spec|test)\\.[jt]s$/"
+        }
+      ]
+    }
+  }
+}
