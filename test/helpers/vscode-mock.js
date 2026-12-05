@@ -79,7 +79,7 @@ function createVscode(config = {}) {
     window: {
       activeTextEditor: null,
       createOutputChannel: () => ({ appendLine: (m) => messages.push('LOG ' + m), show() {}, dispose() {} }),
-      createStatusBarItem: () => ({ show() {}, dispose() {} }),
+      createStatusBarItem: () => (vscode.statusItem = { text: '', show() {}, dispose() {} }),
       showInformationMessage: async (m, ...rest) => {
         const o = rest[0] && typeof rest[0] === 'object' ? rest[0] : {};
         messages.push('INFO ' + m);

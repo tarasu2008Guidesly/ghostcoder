@@ -124,3 +124,38 @@ test('Import a CSV of manual test cases → one test per row', async () => {
   assert.match(out.text, /TC-201: Login works/);
   assert.match(out.text, /TC-202: Locked user cannot log in/);
 });
+
+test('plain request comment "// create test case for login" is written as a test', async () => {
+  newProject();
+  const d = openTest('req.spec.ts', IMPORT + `// create test case for login\n// 1. Open ${site.url}\n// 2. Enter "standard_user" in the username input\n// 3. Click the login button\n// Expected: the page url contains inventory\n`);
+  await C('ghostcoder.writeTest', d.uri, 2);
+  assert.match(d.text, /test\('login'/);
+  assert.match(d.text, /TC-001/);
+  assert.match(d.text, /toHaveURL/);
+});
+
+test('🧪 More scenarios adds negative and boundary tests below the test', async () => {
+  newProject();
+  const d = openTest('sc.spec.ts', IMPORT + `// TC-5: login works\n// 1. Open ${site.url}\n// 2. Enter "standard_user" in the username input\n// 3. Enter "secret_sauce" in the password input\n// 4. Click the login button\n// Expected: the page url contains inventory\n`);
+  await C('ghostcoder.writeTest', d.uri, 2);
+  const line = d.text.split('\n').findIndex((l) => /^test\('login works'/.test(l));
+  vs.answers.quickPick = (items) => items;
+  await C('ghostcoder.expandScenarios', d.uri, line);
+  vs.answers.quickPick = undefined;
+  for (const t of ['wrong password', 'empty username', 'empty password', 'username too long']) assert.match(d.text, new RegExp(`test\\('login works — ${t}`));
+  assert.strictEqual((d.text.match(/GhostCoder TC/g) || []).length, 5);
+  assert.match(d.text, /fill\('wrong_secret_sauce'\)/);
+});
+
+test('an open question / notification does not keep the Stop spinner on', async () => {
+  let release;
+  vs.answers.quickPick = () => new Promise((r) => { release = r; });
+  const { busy } = require('../../extension.js')._test;
+  const p = busy(() => vs.window.showQuickPick([{ label: 'x' }]));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.doesNotMatch(vs.statusItem.text, /Stop/);
+  release(undefined);
+  await p;
+  vs.answers.quickPick = undefined;
+  assert.doesNotMatch(vs.statusItem.text, /Stop/);
+});

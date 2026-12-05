@@ -32,6 +32,8 @@ Click **✨ Write this test** above the comment (or press **Ctrl+Alt+G**). It wo
 
 **Ways to give a test case** (all work with ✨ Write this test):
 - `// TC-104: title`, `// TC: title`, `// Test: title`, `// Scenario: title`, `// SPRIN-2046: title`
+- Plain requests, no prefix needed: `// create test case for login`, `// write a test to add two products to cart`, `// automate the checkout flow`, `// test that login fails with a wrong password` (GhostCoder assigns the TC id)
+- Ctrl+Alt+G on **any** comment line treats that comment (and the comment lines around it) as the test case
 - several comment lines: a title plus numbered steps (`// 1. Click the login button`, `// Expected: …`), or Given / When / Then. Clearly written steps are read directly, with no model and no waiting.
 - a block comment `/* TC-7: … */`
 - **select any text** (a manual test case from Excel or Jira) → right-click → **Write Test from Selection**
@@ -124,3 +126,9 @@ Locators only in pages/*.page.ts.
 ## Privacy
 
 With Ollama, your code never leaves your machine. The browser opens only after you click **Open browser**. Credentials are always read from `process.env`, and the plugin never writes them into code or test data.
+
+## v0.8.0
+- Plain request comments work as test cases (`// create test case for login`).
+- **🧪 More scenarios** CodeLens: adds negative tests (wrong password, each field empty) and boundary tests (256-character input) below a test, each with its own plain-English steps.
+- New plan steps: `Verify the page has no accessibility violations` (axe; needs `npm i -D @axe-core/playwright`, import added automatically) and `Verify the page matches the saved screenshot` (`toHaveScreenshot`).
+- Fix: the spinner / Stop button no longer stays on after the code is written while a GhostCoder message is still open.

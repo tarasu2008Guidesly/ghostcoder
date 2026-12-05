@@ -12,6 +12,7 @@ const { findTodos } = require('./lib/match');
 const { resolveLocators, capturePageObject, knownStartUrl, needsStartUrl, fixStartUrl, readBaseUrl, stopAll, firstGoto } = require('./lib/resolve');
 const pom = require('./lib/pom');
 const planner = require('./lib/plan');
+const imports = require('./lib/imports');
 const tcin = require('./lib/tcinput');
 const { readSheets } = require('./lib/xlsxread');
 const runner = require('./lib/runner');
@@ -61,6 +62,7 @@ async function providerOpts() {
 }
 
 let busyCount = 0;
+let waitingForUser = 0; // notifications / pickers open → not "working"
 let poEls = null;
 let afterResolve = null;
 let stopRequested = false;
@@ -72,7 +74,7 @@ function setStatus(state) {
   if (!c.get('enabled')) {
     statusItem.text = '$(circle-slash) Ghost';
     statusItem.tooltip = 'GhostCoder is OFF. Click to turn on.';
-  } else if (state === 'loading' || busyCount > 0) {
+  } else if (busyCount - waitingForUser > 0 || (state === 'loading' && waitingForUser === 0)) {
     statusItem.text = '$(sync~spin) Ghost  $(debug-stop) Stop';
     statusItem.tooltip = 'GhostCoder is working — click to STOP (Ctrl+Alt+S)';
     statusItem.command = 'ghostcoder.stop';
@@ -302,6 +304,19 @@ function casesIn(doc) {
   return tcin.findCases(lines, tc.MARK);
 }
 
+function looseCase(doc, cur) {
+  const isC = (l) => l >= 0 && l < doc.lineCount && /^\s*\/\/(?!.*(?:GhostCoder|TODO))\s*\S/.test(doc.lineAt(l).text);
+  if (!isC(cur)) return null;
+  let a = cur, b = cur;
+  while (isC(a - 1)) a--;
+  while (isC(b + 1)) b++;
+  const rows = [];
+  for (let l = a; l <= b; l++) rows.push(doc.lineAt(l).text);
+  const p = tcin.parseFreeText(rows.join('\n'));
+  if (!p || !p.title || p.title.length < 3) return null;
+  return { startLine: a, endLine: b, id: p.id, title: p.title, details: p.details, block: false };
+}
+
 async function writeTest(uri, line) {
   const editor = vscode.window.activeTextEditor;
   let doc = editor && editor.document;
@@ -312,7 +327,12 @@ async function writeTest(uri, line) {
   let tcase = cases.find((c) => cur >= c.startLine && cur <= c.endLine + 1) ||
     [...cases].reverse().find((c) => c.startLine <= cur && cur - c.endLine <= 3);
   if (!tcase) {
-    return vscode.window.showInformationMessage('GhostCoder: put the cursor on a test case comment, e.g.  // TC-104: login fails with wrong password  (or // Test: …, // Scenario: …), or select any test-case text and run "Write Test from Selection".');
+    // Ctrl+Alt+G on any plain comment ("// login with a locked user") → treat that comment as the test case.
+    const loose = looseCase(doc, cur);
+    if (loose) tcase = loose;
+  }
+  if (!tcase) {
+    return vscode.window.showInformationMessage('GhostCoder: put the cursor on a test case comment, e.g.  // TC-104: login fails with wrong password  (or // create test case for login), or select any test-case text and run "Write Test from Selection".');
   }
   line = tcase.startLine;
   const title = doc.lineAt(line).text.trim();
@@ -537,6 +557,55 @@ async function writeTestFromPlanQuiet(doc, tcase) {
 }
 
 // The edited plain-English steps above a test → regenerate its code (resolved locators are kept).
+// keep locators already in the test: step name → target → locator used inside that step
+function knownInTest(doc, t) {
+  const known = { ...knownTargets(doc) };
+  for (const sm of t.body.matchAll(/test\.step\(\s*(['"`])(.*?)\1\s*,\s*async\s*\(\s*\)\s*=>\s*\{([\s\S]*?)\}\s*\)/g)) {
+    const st = planner.parseSentence(sm[2]);
+    const loc = (sm[3].match(/page\.((?:getBy\w+|locator)\((?!\s*['"`]TODO:)(?:[^()]|\([^()]*\))*\)(?:\.(?:filter|first|last|nth)\((?:[^()]|\([^()]*\))*\))*)/) || [])[1];
+    if (st && st.target && loc) known[st.target] = loc;
+  }
+  return known;
+}
+
+// 🧪 More scenarios: negative / boundary siblings written below the test.
+async function expandScenarios(uri, testLine) {
+  const editor = vscode.window.activeTextEditor;
+  let doc = editor && editor.document;
+  if (uri) doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString()) || doc;
+  if (!doc) return;
+  const crlf = /\r\n/.test(doc.getText());
+  const text = doc.getText().replace(/\r\n/g, '\n');
+  const tests = tc.parseTests(text);
+  const lineOf = (i) => text.slice(0, i).split('\n').length - 1;
+  let t = tests.find((x) => lineOf(x.lineStart) === testLine);
+  if (!t && editor) { const cur = editor.selection.active.line; t = [...tests].reverse().find((x) => lineOf(x.lineStart) <= cur) || tests[0]; }
+  if (!t || !t.existing) return vscode.window.showInformationMessage('GhostCoder: write the test with GhostCoder first (it needs the plain-English steps above the test).');
+  const plan = planner.planFromBlock(t.existing.raw, t.title);
+  const titles = new Set(tests.map((x) => x.title));
+  const vs = planner.variants(plan).filter((v) => !titles.has(v.title));
+  if (!vs.length) return vscode.window.showInformationMessage('GhostCoder: no new scenarios — the test has no input fields, or the scenarios are already in the file.');
+  const pick = await vscode.window.showQuickPick(vs.map((v) => ({ label: v.title, description: v.type, picked: true, v })), { canPickMany: true, placeHolder: 'Scenarios to add below the test' });
+  if (!pick || !pick.length) return;
+  const known = knownInTest(doc, t);
+  let end = text.indexOf(')', t.bodyEnd) + 1;
+  if (text[end] === ';') end++;
+  let all = text;
+  let add = '';
+  for (const p of pick) {
+    const id = tcin.nextId(all + add);
+    const block = planner.planBlock(p.v, { id, mark: tc.MARK }).split('\n').map((l) => (l ? t.indent + l : l)).join('\n');
+    add += '\n\n' + block + '\n' + planner.toCode(p.v, { known, indent: t.indent });
+  }
+  let out = text.slice(0, end) + add + text.slice(end);
+  if (crlf) out = out.replace(/\n/g, '\r\n');
+  await applyMinimal(doc, out);
+  await afterAccept(doc);
+  log(`  added ${pick.length} scenario(s) below "${t.title}"`);
+  const a = await vscode.window.showInformationMessage(`GhostCoder: added ${pick.length} scenario test(s) below "${t.title}". Edit their steps and click ↻ Rebuild if the site behaves differently.`, ...(/TODO:/.test(add) ? ['🔍 Resolve locators now'] : []));
+  if (a) await vscode.commands.executeCommand('ghostcoder.resolveLocators');
+}
+
 async function rebuildFromSteps(uri, testLine) {
   const editor = vscode.window.activeTextEditor;
   let doc = editor && editor.document;
@@ -551,13 +620,7 @@ async function rebuildFromSteps(uri, testLine) {
   if (!t || !t.existing) return vscode.window.showInformationMessage('GhostCoder: no plain-English steps above this test to rebuild from.');
   const plan = planner.planFromBlock(t.existing.raw, t.title);
   if (plan.steps.length < 1) return vscode.window.showWarningMessage('GhostCoder: could not read any steps in the block above the test.');
-  // keep locators already in the test: step name → target → locator used inside that step
-  const known = { ...knownTargets(doc) };
-  for (const sm of t.body.matchAll(/test\.step\(\s*(['"`])(.*?)\1\s*,\s*async\s*\(\s*\)\s*=>\s*\{([\s\S]*?)\}\s*\)/g)) {
-    const st = planner.parseSentence(sm[2]);
-    const loc = (sm[3].match(/page\.((?:getBy\w+|locator)\((?!\s*['"`]TODO:)(?:[^()]|\([^()]*\))*\)(?:\.(?:filter|first|last|nth)\((?:[^()]|\([^()]*\))*\))*)/) || [])[1];
-    if (st && st.target && loc) known[st.target] = loc;
-  }
+  const known = knownInTest(doc, t);
   const code = planner.toCode(plan, { known, indent: t.indent });
   // replace from the test(...) line to the end of the call ");"
   let end = text.indexOf(')', t.bodyEnd) + 1;
@@ -597,7 +660,7 @@ async function fixTestStructure(doc) {
 
 async function afterAccept(doc) {
   await sleep(50);
-  if (cfg().get('autoImport')) await ensurePlaywrightImport(doc);
+  if (cfg().get('autoImport')) { await ensurePlaywrightImport(doc); await ensureExtraImports(doc); }
   await tidyTopComment(doc);
   if (cfg().get('autoTestCases')) await addTestCases(doc, { quiet: true });
   lensEmitter.fire();
@@ -657,6 +720,28 @@ async function ensurePlaywrightImport(doc) {
   await vscode.workspace.applyEdit(edit);
   log('  added Playwright import line');
   return true;
+}
+
+// AxeBuilder etc. used by plan steps → add their import under the Playwright one.
+async function ensureExtraImports(doc) {
+  const text = doc.getText();
+  const lines = imports.missing(text, moduleStyle(doc));
+  if (!lines.length) return;
+  const m = text.match(/^.*['"]@playwright\/test['"].*$/m);
+  const at = m ? m.index + m[0].length + 1 : 0;
+  const edit = new vscode.WorkspaceEdit();
+  edit.insert(doc.uri, doc.positionAt(Math.min(at, text.length)), lines.join('\n') + '\n');
+  await vscode.workspace.applyEdit(edit);
+  log('  added ' + lines.join(' · '));
+  if (/axe-core/.test(lines.join()) && !hasPackage(doc, '@axe-core/playwright')) {
+    vscode.window.showInformationMessage('GhostCoder: the accessibility check needs one package — run: npm i -D @axe-core/playwright');
+  }
+}
+
+function hasPackage(doc, name) {
+  const f = wsFolder(doc);
+  let dir = f ? f.uri.fsPath : path.dirname(doc.fileName);
+  return fs.existsSync(path.join(dir, 'node_modules', ...name.split('/')));
 }
 
 // "// TC-104: …" followed by import lines → imports first, then the comment (so it stays attached to its test).
@@ -782,6 +867,7 @@ const codeLens = {
         if (t.existing && t.existing.raw.includes(tc.MARK) && /Steps:/.test(t.existing.raw)) {
           const ln = lfText.slice(0, t.lineStart).split('\n').length - 1;
           lenses.push(new vscode.CodeLens(new vscode.Range(ln, 0, ln, 0), { title: '↻ Rebuild from steps', command: 'ghostcoder.rebuildFromSteps', arguments: [doc.uri, ln] }));
+          lenses.push(new vscode.CodeLens(new vscode.Range(ln, 0, ln, 0), { title: '🧪 More scenarios', command: 'ghostcoder.expandScenarios', arguments: [doc.uri, ln] }));
         }
       }
       if (tc.parseTests(text).length) {
@@ -825,6 +911,22 @@ async function checkModel() {
 
 // ---------- stop ----------
 
+// A question or result message left open by the user must not keep the spinner / Stop button on.
+function trackUserWaits(win) {
+  for (const k of ['showInformationMessage', 'showWarningMessage', 'showErrorMessage', 'showQuickPick', 'showInputBox']) {
+    const orig = win[k];
+    if (typeof orig !== 'function' || orig.__ghostWrapped) continue;
+    const wrapped = function (...args) {
+      if (busyCount === 0) return orig.apply(this, args);
+      waitingForUser++;
+      setStatus('idle');
+      return Promise.resolve(orig.apply(this, args)).finally(() => { waitingForUser = Math.max(0, waitingForUser - 1); setStatus('idle'); });
+    };
+    wrapped.__ghostWrapped = true;
+    try { win[k] = wrapped; } catch (_) { /* read-only API object */ }
+  }
+}
+
 async function busy(fn) {
   busyCount++;
   setStatus('loading');
@@ -838,6 +940,7 @@ async function stopEverything() {
   await stopAll().then(() => what.push('browser capture')).catch(() => {});
   runner.stop();
   busyCount = 0;
+  waitingForUser = 0;
   setStatus('idle');
   log('⏹ stopped by you (' + (what.join(', ') || 'nothing was running') + ')');
   vscode.window.setStatusBarMessage('GhostCoder stopped', 3000);
@@ -1116,6 +1219,7 @@ function activate(context) {
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   statusItem.command = 'ghostcoder.toggle';
   statusItem.show();
+  trackUserWaits(vscode.window);
   setStatus('idle');
 
   poEls = async () => ctxEngine.poElements(await pageObjects());
@@ -1165,6 +1269,7 @@ function activate(context) {
     vscode.commands.registerCommand('ghostcoder.writeTest', (uri, line) => busy(() => writeTest(uri, line))),
     vscode.commands.registerCommand('ghostcoder.fixTestStructure', () => fixTestStructure()),
     vscode.commands.registerCommand('ghostcoder.rebuildFromSteps', (uri, line) => rebuildFromSteps(uri, line)),
+    vscode.commands.registerCommand('ghostcoder.expandScenarios', (uri, line) => expandScenarios(uri, line)),
     vscode.commands.registerCommand('ghostcoder.runTest', (uri, line) => busy(async () => runTests(docFor(uri), line))),
     vscode.commands.registerCommand('ghostcoder.runFile', (uri) => busy(async () => runTests(docFor(uri)))),
     vscode.commands.registerCommand('ghostcoder.healTest', (uri, line) => busy(async () => healTest(docFor(uri), line))),
@@ -1206,3 +1311,5 @@ function deactivate() {
 }
 
 module.exports = { activate, deactivate };
+
+module.exports._test = { busy };
