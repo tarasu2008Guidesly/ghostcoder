@@ -2,7 +2,7 @@
   "name": "ghostcoder-local",
   "displayName": "GhostCoder for QA",
   "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API.",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "publisher": "thennarasu",
   "license": "MIT",
   "engines": {
