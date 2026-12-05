@@ -17,6 +17,8 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Unit + flow + browser tests
         run: npm test
+      - name: Command line works
+        run: node bin/ghostcoder.js version && node bin/ghostcoder.js help
       - name: Build the .vsix
         run: bash packaging/build-vsix.sh
       - uses: actions/upload-artifact@v4

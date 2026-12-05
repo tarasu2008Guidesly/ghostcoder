@@ -18,7 +18,8 @@
       <Property Id="Microsoft.VisualStudio.Services.Links.Source" Value="https://github.com/tarasu2008Guidesly/ghostcoder" />
     </Properties>
     <License>extension/LICENSE.txt</License>
-  </Metadata>
+    <Icon>extension/media/icon.png</Icon>
+    </Metadata>
   <Installation><InstallationTarget Id="Microsoft.VisualStudio.Code"/></Installation>
   <Dependencies/>
   <Assets>

@@ -2,7 +2,7 @@
   "name": "ghostcoder-local",
   "displayName": "GhostCoder for QA",
   "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API.",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "publisher": "thennarasu",
   "author": {
     "name": "Thennarasu Dinamani",
@@ -36,7 +36,8 @@
     "data-driven"
   ],
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onView:ghostcoderTests"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -127,7 +128,7 @@
       },
       {
         "command": "ghostcoder.capturePage",
-        "title": "GhostCoder: Capture Page \u2192 Page Object"
+        "title": "GhostCoder: Capture Page → Page Object"
       },
       {
         "command": "ghostcoder.addTestCases",
@@ -152,6 +153,34 @@
       {
         "command": "ghostcoder.resetBrowserPermission",
         "title": "GhostCoder: Reset Browser Permission & Remembered URLs"
+      },
+      {
+        "command": "ghostcoder.exportFramework",
+        "title": "GhostCoder: Export Tests to Cypress / Selenium / WebdriverIO"
+      },
+      {
+        "command": "ghostcoder.refreshPanel",
+        "title": "Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "ghostcoder.panelRunTest",
+        "title": "Run test",
+        "icon": "$(play)"
+      },
+      {
+        "command": "ghostcoder.panelHealTest",
+        "title": "Heal test",
+        "icon": "$(wand)"
+      },
+      {
+        "command": "ghostcoder.panelRunFile",
+        "title": "Run all tests in file",
+        "icon": "$(run-all)"
+      },
+      {
+        "command": "ghostcoder.revealTest",
+        "title": "GhostCoder: Go to Test"
       }
     ],
     "keybindings": [
@@ -184,7 +213,7 @@
           ],
           "enumDescriptions": [
             "Local Ollama model (free, private)",
-            "Any OpenAI-compatible API: LM Studio, OpenAI, Groq, OpenRouter\u2026"
+            "Any OpenAI-compatible API: LM Studio, OpenAI, Groq, OpenRouter…"
           ],
           "default": "ollama",
           "description": "Where suggestions come from."
@@ -281,7 +310,7 @@
         "ghostcoder.logResponses": {
           "type": "boolean",
           "default": false,
-          "description": "Write the full text of every suggestion to the GhostCoder log (View \u2192 Output \u2192 GhostCoder)."
+          "description": "Write the full text of every suggestion to the GhostCoder log (View → Output → GhostCoder)."
         },
         "ghostcoder.ollamaDevice": {
           "type": "string",
@@ -311,7 +340,7 @@
         "ghostcoder.tidyTests": {
           "type": "boolean",
           "default": true,
-          "description": "In test files, turn '// Step 1: \u2026' comments into test.step blocks, remove page.close(), and change example.com URLs into paths (so baseURL from playwright.config is used)."
+          "description": "In test files, turn '// Step 1: …' comments into test.step blocks, remove page.close(), and change example.com URLs into paths (so baseURL from playwright.config is used)."
         },
         "ghostcoder.ollamaKeepAlive": {
           "type": "string",
@@ -346,7 +375,7 @@
         "ghostcoder.stopAfterFirstTest": {
           "type": "boolean",
           "default": true,
-          "description": "When writing a test, stop the model as soon as that test is complete (much faster \u2014 small models otherwise keep writing extra tests)."
+          "description": "When writing a test, stop the model as soon as that test is complete (much faster — small models otherwise keep writing extra tests)."
         },
         "ghostcoder.writeTestTimeoutSec": {
           "type": "number",
@@ -356,7 +385,7 @@
         "ghostcoder.pomLearnPages": {
           "type": "boolean",
           "default": true,
-          "description": "Convert to Page Object: if it is not known yet which page each locator belongs to, run the test's steps once in the capture browser to find out (so a login \u2192 products test becomes two page files)."
+          "description": "Convert to Page Object: if it is not known yet which page each locator belongs to, run the test's steps once in the capture browser to find out (so a login → products test becomes two page files)."
         },
         "ghostcoder.planFirst": {
           "type": "boolean",
@@ -373,7 +402,23 @@
     "menus": {
       "commandPalette": [
         {
-          "command": "ghostcoder._afterAccept",
+          "command": "ghostcoder.refreshPanel",
+          "when": "false"
+        },
+        {
+          "command": "ghostcoder.panelRunTest",
+          "when": "false"
+        },
+        {
+          "command": "ghostcoder.panelHealTest",
+          "when": "false"
+        },
+        {
+          "command": "ghostcoder.panelRunFile",
+          "when": "false"
+        },
+        {
+          "command": "ghostcoder.revealTest",
           "when": "false"
         }
       ],
@@ -410,8 +455,71 @@
           "group": "ghostcoder@2",
           "when": "resourceExtname == .json || resourceExtname == .yaml || resourceExtname == .yml"
         }
+      ],
+      "view/title": [
+        {
+          "command": "ghostcoder.refreshPanel",
+          "when": "view == ghostcoderTests",
+          "group": "navigation@1"
+        },
+        {
+          "command": "ghostcoder.setup",
+          "when": "view == ghostcoderTests",
+          "group": "z@1"
+        },
+        {
+          "command": "ghostcoder.setupLogin",
+          "when": "view == ghostcoderTests",
+          "group": "z@2"
+        },
+        {
+          "command": "ghostcoder.apiTests",
+          "when": "view == ghostcoderTests",
+          "group": "z@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "ghostcoder.panelRunTest",
+          "when": "view == ghostcoderTests && viewItem =~ /ghostcoderTest/",
+          "group": "inline@1"
+        },
+        {
+          "command": "ghostcoder.panelHealTest",
+          "when": "view == ghostcoderTests && viewItem == ghostcoderTestFailed",
+          "group": "inline@2"
+        },
+        {
+          "command": "ghostcoder.panelRunFile",
+          "when": "view == ghostcoderTests && viewItem == ghostcoderFile",
+          "group": "inline@1"
+        }
       ]
-    }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "ghostcoder",
+          "title": "GhostCoder",
+          "icon": "media/ghost.svg"
+        }
+      ]
+    },
+    "views": {
+      "ghostcoder": [
+        {
+          "id": "ghostcoderTests",
+          "name": "Tests",
+          "icon": "media/ghost.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "ghostcoderTests",
+        "contents": "No Playwright tests found yet.\n[Setup Wizard](command:ghostcoder.setup)\nIn a .spec.ts file type a comment like  // create test case for login  and press Ctrl+Alt+G."
+      }
+    ]
   },
   "scripts": {
     "test": "node --test \"test/unit/*.test.js\" \"test/e2e/*.test.js\"",
@@ -421,5 +529,13 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/tarasu2008Guidesly/ghostcoder.git"
+  },
+  "bin": {
+    "ghostcoder": "./bin/ghostcoder.js"
+  },
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0F172A",
+    "theme": "dark"
   }
 }

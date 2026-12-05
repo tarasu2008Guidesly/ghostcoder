@@ -1,0 +1,1 @@
+package org.openqa.selenium; public enum Keys implements CharSequence { ENTER, TAB, ESCAPE, BACK_SPACE, ARROW_DOWN, ARROW_UP; public char charAt(int i){return 0;} public int length(){return 1;} public CharSequence subSequence(int a,int b){return this;} }

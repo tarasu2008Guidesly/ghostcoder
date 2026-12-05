@@ -16,6 +16,8 @@ const imports = require('./lib/imports');
 const exporters = require('./lib/exporters');
 const apiGen = require('./lib/api');
 const authGen = require('./lib/auth');
+const frameworks = require('./lib/frameworks');
+const sidepanel = require('./lib/sidepanel');
 const tcin = require('./lib/tcinput');
 const { readSheets } = require('./lib/xlsxread');
 const runner = require('./lib/runner');
@@ -64,6 +66,7 @@ async function providerOpts() {
   };
 }
 
+let panel = null;
 let busyCount = 0;
 let waitingForUser = 0; // notifications / pickers open → not "working"
 let poEls = null;
@@ -841,6 +844,60 @@ async function exportTestCases() {
   return written;
 }
 
+// ---------- other frameworks ----------
+
+const FW = {
+  cypress: { label: 'Cypress (JavaScript)', dir: 'cypress', file: (b) => `${b}.cy.js` },
+  wdio: { label: 'WebdriverIO (JavaScript, Mocha)', dir: 'webdriverio', file: (b) => `${b}.e2e.js` },
+  selenium: { label: 'Selenium (Java, JUnit 5)', dir: 'selenium', file: null },
+};
+
+async function exportFramework(uri, fwKey) {
+  const editor = vscode.window.activeTextEditor;
+  let doc = editor && editor.document;
+  if (uri) doc = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString()) || (uri.fsPath && fs.existsSync(uri.fsPath) ? await vscode.workspace.openTextDocument(uri) : doc);
+  if (!doc) return;
+  if (!fwKey) {
+    const p = await vscode.window.showQuickPick(Object.entries(FW).map(([k, v]) => ({ label: v.label, k })), { title: 'GhostCoder: write these tests for…' });
+    if (!p) return;
+    fwKey = p.k;
+  }
+  const text = doc.getText().replace(/\r\n/g, '\n');
+  const tests = tc.parseTests(text);
+  const plans = [];
+  const skipped = [];
+  const known = {};
+  for (const t of tests) {
+    if (!t.existing) { skipped.push(t.title); continue; }
+    const plan = planner.planFromBlock(t.existing.raw, t.title);
+    if (!plan.steps.length) { skipped.push(t.title); continue; }
+    Object.assign(known, knownInTest(doc, t));
+    plans.push(plan);
+  }
+  if (!plans.length) return vscode.window.showWarningMessage('GhostCoder: no tests with plain-English steps in this file. Click "📝 Plain-English test cases" first, then export.');
+  const base = path.basename(doc.fileName).replace(/\.(spec|test)?\.?[cm]?[jt]sx?$/, '') || 'tests';
+  const root = wsFolder(doc) ? wsFolder(doc).uri.fsPath : path.dirname(doc.fileName);
+  const outDir = path.join(root, 'exports', FW[fwKey].dir);
+  let file, code;
+  if (fwKey === 'selenium') {
+    const r = frameworks.toSeleniumJava(plans, { known, title: base });
+    file = path.join(outDir, r.className + '.java');
+    code = r.code;
+  } else {
+    code = (fwKey === 'cypress' ? frameworks.toCypress : frameworks.toWdio)(plans, { known, title: base });
+    file = path.join(outDir, FW[fwKey].file(base));
+  }
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(file, code);
+  const todos = (code.match(/TODO:/g) || []).length;
+  log(`  ${FW[fwKey].label}: ${plans.length} test(s) → ${path.relative(root, file)}${skipped.length ? ' · skipped (no steps): ' + skipped.join(', ') : ''}`);
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file));
+  vscode.window.showInformationMessage(`GhostCoder: wrote ${plans.length} ${FW[fwKey].label} test(s) to ${path.relative(root, file)}.` +
+    (todos ? ` ${todos} locator(s) are still TODO — resolve them in the Playwright test first, then export again.` : '') +
+    (skipped.length ? ` Skipped ${skipped.length} test(s) without plain-English steps.` : ''));
+  return { file, plans: plans.length, skipped, todos };
+}
+
 // ---------- login once (auth setup) ----------
 
 async function setupLogin() {
@@ -1080,7 +1137,8 @@ const codeLens = {
       }
       if (tc.parseTests(text).length) {
         lenses.push(new vscode.CodeLens(top, { title: '📝 Plain-English test cases', command: 'ghostcoder.addTestCases' }));
-        lenses.push(new vscode.CodeLens(top, { title: '📤 Export to Excel/Markdown', command: 'ghostcoder.exportTestCases' }));
+        lenses.push(new vscode.CodeLens(top, { title: '📤 Export test cases', command: 'ghostcoder.exportTestCases' }));
+        if (tc.parseTests(text).some((t) => t.existing)) lenses.push(new vscode.CodeLens(top, { title: '🔁 Cypress / Selenium / WDIO', command: 'ghostcoder.exportFramework', arguments: [doc.uri] }));
       }
     } else if (role === 'page-object') {
       const n = findTodos(text).length;
@@ -1429,6 +1487,18 @@ function activate(context) {
   statusItem.show();
   trackUserWaits(vscode.window);
   setStatus('idle');
+  if (typeof vscode.window.registerTreeDataProvider === 'function') {
+    panel = sidepanel.createProvider(vscode, {
+      findFiles: () => vscode.workspace.findFiles('**/*.{spec,test,setup,cy,e2e}.{ts,js,mjs,cjs,tsx,jsx}', EXCLUDE, 2000),
+      lastRun,
+      root: () => (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || ''),
+    });
+    context.subscriptions.push(vscode.window.registerTreeDataProvider('ghostcoderTests', panel));
+    const origFire = lensEmitter.fire.bind(lensEmitter);
+    let t = null;
+    lensEmitter.fire = (...a) => { origFire(...a); clearTimeout(t); t = setTimeout(() => panel.refresh(), 300); };
+    context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(() => panel.refresh()));
+  }
   setTimeout(() => { maybeFirstRun().catch(() => {}); }, 1500);
 
   poEls = async () => ctxEngine.poElements(await pageObjects());
@@ -1482,6 +1552,16 @@ function activate(context) {
     vscode.commands.registerCommand('ghostcoder.setupLogin', () => setupLogin()),
     vscode.commands.registerCommand('ghostcoder.apiTests', (uri) => apiTests(uri)),
     vscode.commands.registerCommand('ghostcoder.setup', () => setupWizard()),
+    vscode.commands.registerCommand('ghostcoder.exportFramework', (uri, fw) => exportFramework(uri, fw)),
+    vscode.commands.registerCommand('ghostcoder.refreshPanel', () => panel && panel.refresh()),
+    vscode.commands.registerCommand('ghostcoder.revealTest', async (file, line) => {
+      const d = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+      const ed = await vscode.window.showTextDocument(d);
+      if (ed && typeof ed.revealRange === 'function') { ed.selection = new vscode.Selection(line, 0, line, 0); ed.revealRange(new vscode.Range(line, 0, line, 0)); }
+    }),
+    vscode.commands.registerCommand('ghostcoder.panelRunTest', (el) => el && busy(async () => runTests(await vscode.workspace.openTextDocument(vscode.Uri.file(el.file)), el.line))),
+    vscode.commands.registerCommand('ghostcoder.panelHealTest', (el) => el && busy(async () => healTest(await vscode.workspace.openTextDocument(vscode.Uri.file(el.file)), el.line))),
+    vscode.commands.registerCommand('ghostcoder.panelRunFile', (el) => el && busy(async () => runTests(await vscode.workspace.openTextDocument(vscode.Uri.file(el.file))))),
     vscode.commands.registerCommand('ghostcoder.runTest', (uri, line) => busy(async () => runTests(docFor(uri), line))),
     vscode.commands.registerCommand('ghostcoder.runFile', (uri) => busy(async () => runTests(docFor(uri)))),
     vscode.commands.registerCommand('ghostcoder.healTest', (uri, line) => busy(async () => healTest(docFor(uri), line))),

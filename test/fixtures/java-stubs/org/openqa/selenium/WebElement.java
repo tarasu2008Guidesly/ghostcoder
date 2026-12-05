@@ -1,0 +1,1 @@
+package org.openqa.selenium; public interface WebElement extends SearchContext { void click(); void clear(); void sendKeys(CharSequence... k); String getText(); boolean isDisplayed(); boolean isSelected(); }

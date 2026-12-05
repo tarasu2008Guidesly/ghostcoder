@@ -5,9 +5,11 @@ set -e
 VERSION=$(node -p "require('./package.json').version")
 OUT="ghostcoder-local-$VERSION.vsix"
 TMP=$(mktemp -d)
-mkdir -p "$TMP/extension/lib"
+mkdir -p "$TMP/extension/lib" "$TMP/extension/media" "$TMP/extension/bin"
 cp package.json extension.js README.md LICENSE.txt "$TMP/extension/"
 cp lib/*.js "$TMP/extension/lib/"
+cp media/* "$TMP/extension/media/"
+cp bin/*.js "$TMP/extension/bin/" 2>/dev/null || true
 cp "packaging/[Content_Types].xml" "$TMP/"
 sed "s/{{VERSION}}/$VERSION/" packaging/extension.vsixmanifest.template > "$TMP/extension.vsixmanifest"
 rm -f "$OUT"

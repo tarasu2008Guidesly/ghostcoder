@@ -1,0 +1,1 @@
+package org.openqa.selenium.support.ui; import org.openqa.selenium.WebDriver; import java.time.Duration; public class WebDriverWait { public WebDriverWait(WebDriver d, Duration t){} public <V> V until(java.util.function.Function<? super WebDriver, V> f){return null;} }

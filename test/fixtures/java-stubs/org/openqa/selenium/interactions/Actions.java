@@ -1,0 +1,1 @@
+package org.openqa.selenium.interactions; import org.openqa.selenium.*; public class Actions { public Actions(WebDriver d){} public Actions moveToElement(WebElement e){return this;} public void perform(){} }

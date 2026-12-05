@@ -89,6 +89,7 @@ function createVscode(config = {}) {
     window: {
       activeTextEditor: null,
       createOutputChannel: () => ({ appendLine: (m) => messages.push('LOG ' + m), show() {}, dispose() {} }),
+      registerTreeDataProvider: (id, p) => { vscode.trees = vscode.trees || {}; vscode.trees[id] = p; return { dispose() {} }; },
       createTerminal: () => ({ show() {}, sendText(t) { messages.push('TERM ' + t); } }),
       createStatusBarItem: () => (vscode.statusItem = { text: '', show() {}, dispose() {} }),
       showInformationMessage: async (m, ...rest) => {
@@ -131,6 +132,10 @@ function createVscode(config = {}) {
     Range, Position, WorkspaceEdit,
     Selection: class extends Range { constructor(a, b, c, d) { super(a, b, c, d); this.active = this.end; this.anchor = this.start; this.isEmpty = a === c && b === d; } },
     config: cfg,
+    TreeItem: class { constructor(label, state) { this.label = label; this.collapsibleState = state; } },
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    ThemeIcon: class { constructor(id, color) { this.id = id; this.color = color; } },
+    ThemeColor: class { constructor(id) { this.id = id; } },
     env: { openExternal: async () => true },
     Uri: { file: (p) => ({ fsPath: p, toString: () => p }) },
     root: '/tmp',

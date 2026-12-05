@@ -1,0 +1,1 @@
+package org.openqa.selenium.chrome; import org.openqa.selenium.*; import java.util.List; public class ChromeDriver implements WebDriver { public void get(String u){} public String getTitle(){return "";} public String getCurrentUrl(){return "";} public void quit(){} public List<WebElement> findElements(By b){return null;} public WebElement findElement(By b){return null;} }

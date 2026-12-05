@@ -1,3 +1,5 @@
+<p align="center"><img src="https://raw.githubusercontent.com/tarasu2008Guidesly/ghostcoder/main/media/logo-wide.png" alt="GhostCoder for QA" width="600"></p>
+
 # GhostCoder for QA
 
 > 💬 **Suggestions, ideas or problems?** Email **[tarasu2008@gmail.com](mailto:tarasu2008@gmail.com)** — or open an issue on [GitHub](https://github.com/tarasu2008Guidesly/ghostcoder/issues).
@@ -142,6 +144,30 @@ With Ollama, your code never leaves your machine. The browser opens only after y
 - **Export** — Excel `.xlsx` (Test Cases + Steps sheets), **TestRail** CSV (template "Test Case (Steps)"), **Xray** CSV (Jira Test Case Importer), or CSV + Markdown.
 - **Setup wizard** — runs on first install (or `GhostCoder: Setup Wizard`): checks Ollama, picks the best coder model, offers a bigger model just for understanding test cases, installs Playwright if missing.
 - In plain-English steps, `Enter "$APP_PASSWORD" in the password input` reads the value from the environment.
+
+## v1.0.0
+- **Other frameworks** — `🔁 Cypress / Selenium / WDIO` above any test file with plain-English steps (or `GhostCoder: Export Tests to Cypress / Selenium / WebdriverIO`). Writes `exports/cypress/<name>.cy.js`, `exports/selenium/<Name>Test.java` (JUnit 5) or `exports/webdriverio/<name>.e2e.js`. Locators you already resolved are translated (CSS / XPath); unresolved ones stay as `TODO:`. Passwords given as `$APP_PASSWORD` stay environment reads (`Cypress.env`, `System.getenv`, `process.env`).
+- **Side panel** — the 👻 GhostCoder icon in the activity bar lists every test file and test: ✅ passed, ❌ failed (with the reason), ⚠️ dummy locators still to resolve. Click to jump to a test; ▶ runs it, 🪄 heals a failed one.
+- **Command line** — the same engine without VS Code:
+
+```bash
+npx ghostcoder write tests/login.spec.ts          # write tests under test-case comments
+npx ghostcoder check tests                        # CI gate: exit 1 if TODO locators are left
+npx ghostcoder export tests --format testrail     # xlsx | testrail | xray | csv | md
+npx ghostcoder convert tests --to selenium        # cypress | selenium | wdio
+npx ghostcoder api openapi.yaml                   # API tests from curl or OpenAPI
+```
+
+Until it is published to npm, run it from the repository: `node path/to/ghostcoder/bin/ghostcoder.js …`.
+
+**In CI** (GitHub Actions):
+
+```yaml
+- run: node ghostcoder/bin/ghostcoder.js check tests          # fails the job if dummy locators remain
+- run: node ghostcoder/bin/ghostcoder.js export tests --format xray --out test-cases
+- uses: actions/upload-artifact@v4
+  with: { name: test-cases, path: test-cases }
+```
 
 ## Contact
 Suggestions and feedback are welcome: **[tarasu2008@gmail.com](mailto:tarasu2008@gmail.com)** — Thennarasu Dinamani.
