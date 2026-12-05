@@ -34,7 +34,9 @@ jobs:
           npx --yes ovsx@latest create-namespace "$PUBLISHER" -p "$OVSX_PAT" || true
           npx --yes ovsx@latest publish ghostcoder.vsix -p "$OVSX_PAT"
       - name: GitHub release with the .vsix
-        if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" ghostcoder.vsix --title "GhostCoder $GITHUB_REF_NAME" --notes-file CHANGELOG.md || gh release upload "$GITHUB_REF_NAME" ghostcoder.vsix --clobber
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          cp ghostcoder.vsix "ghostcoder-for-qa-${TAG#v}.vsix"
+          gh release upload "$TAG" "ghostcoder-for-qa-${TAG#v}.vsix" --clobber || gh release create "$TAG" "ghostcoder-for-qa-${TAG#v}.vsix" --title "GhostCoder for QA $TAG" --notes-file CHANGELOG.md --target "$GITHUB_SHA" 

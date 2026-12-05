@@ -18,7 +18,7 @@ It covers six things:
 ## Setup (Windows, Mac or Linux)
 
 1. Install Ollama from https://ollama.com, then run `ollama pull qwen2.5-coder:1.5b`. For better full-test generation, use `qwen2.5-coder:7b`.
-2. In VS Code, press `Ctrl+Shift+X`, search **GhostCoder for QA** (`ghostcoder-qa.ghostcoder`) and click **Install**. In Cursor / Windsurf / VSCodium it comes from Open VSX the same way.
+2. In VS Code, press `Ctrl+Shift+X`, search **GhostCoder for QA** (`ghostcoder-qa.ghostcoder-for-qa`) and click **Install**. In Cursor / Windsurf / VSCodium it comes from Open VSX the same way.
 3. Press `Ctrl+Shift+P` and run **GhostCoder: Check Model Connection**.
 4. For locator capture, your test project needs Playwright: `npm i -D @playwright/test` and `npx playwright install chromium`. If Chromium isn't installed, GhostCoder falls back to Edge or Chrome.
 

@@ -1,5 +1,5 @@
 {
-  "name": "ghostcoder",
+  "name": "ghostcoder-for-qa",
   "displayName": "GhostCoder for QA",
   "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API.",
   "version": "1.0.0",

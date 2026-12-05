@@ -3,7 +3,7 @@
 # Usage: bash packaging/build-vsix.sh   (run from the repo root)
 set -e
 VERSION=$(node -p "require('./package.json').version")
-OUT="ghostcoder-$VERSION.vsix"
+OUT="ghostcoder-for-qa-$VERSION.vsix"
 TMP=$(mktemp -d)
 mkdir -p "$TMP/extension/lib" "$TMP/extension/media" "$TMP/extension/bin"
 cp package.json extension.js README.md LICENSE.txt "$TMP/extension/"

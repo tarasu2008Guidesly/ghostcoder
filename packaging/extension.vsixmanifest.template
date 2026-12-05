@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
   <Metadata>
-    <Identity Language="en-US" Id="ghostcoder" Version="{{VERSION}}" Publisher="ghostcoder-qa" />
+    <Identity Language="en-US" Id="ghostcoder-for-qa" Version="{{VERSION}}" Publisher="ghostcoder-qa" />
     <DisplayName>GhostCoder for QA</DisplayName>
     <Description xml:space="preserve">AI ghost-text for test automation: dummy locators, permissioned browser capture, plain-English test cases, Excel data-driven tests. Local Ollama or OpenAI-compatible API.</Description>
     <Tags>ai,completion,ollama,playwright,qa,test automation,locators,page object,test cases,excel,data-driven</Tags>
