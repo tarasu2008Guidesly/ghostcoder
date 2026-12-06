@@ -8,9 +8,6 @@
     "name": "Thennarasu Dinamani",
     "email": "tarasu2008@gmail.com"
   },
-  "bugs": {
-    "email": "tarasu2008@gmail.com"
-  },
   "license": "MIT",
   "engines": {
     "vscode": "^1.80.0"
