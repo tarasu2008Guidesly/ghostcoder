@@ -2,7 +2,7 @@
 
 # GhostCoder for QA
 
-> 💬 **Suggestions, ideas or problems?** Email **[tarasu2008@gmail.com](mailto:tarasu2008@gmail.com)** — or open an issue on [GitHub](https://github.com/tarasu2008Guidesly/ghostcoder/issues).
+> 💬 **Suggestions, ideas or problems?** Email **[tarasu2008@gmail.com](mailto:tarasu2008@gmail.com)**
 
 
 GhostCoder is AI ghost text for test automation. It runs on a free local model through Ollama, or on any OpenAI-compatible API.
