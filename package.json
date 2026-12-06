@@ -2,14 +2,13 @@
   "name": "ghostcoder-for-qa",
   "displayName": "GhostCoder for QA",
   "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API.",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "publisher": "ghostcoder-qa",
   "author": {
     "name": "Thennarasu Dinamani",
     "email": "tarasu2008@gmail.com"
   },
   "bugs": {
-    "url": "https://github.com/tarasu2008Guidesly/ghostcoder/issues",
     "email": "tarasu2008@gmail.com"
   },
   "license": "MIT",
@@ -530,10 +529,6 @@
     "test:unit": "node --test \"test/unit/*.test.js\"",
     "build": "bash packaging/build-vsix.sh"
   },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/tarasu2008Guidesly/ghostcoder.git"
-  },
   "bin": {
     "ghostcoder": "./bin/ghostcoder.js"
   },
@@ -542,6 +537,5 @@
     "color": "#0F172A",
     "theme": "dark"
   },
-  "pricing": "Free",
-  "homepage": "https://github.com/tarasu2008Guidesly/ghostcoder#readme"
+  "pricing": "Free"
 }

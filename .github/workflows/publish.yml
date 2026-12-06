@@ -30,7 +30,7 @@ jobs:
       - name: Tests
         run: npm test
       - name: Package with vsce
-        run: npx --yes @vscode/vsce@latest package --no-dependencies -o ghostcoder.vsix
+        run: npx --yes @vscode/vsce@latest package --no-dependencies --allow-missing-repository -o ghostcoder.vsix
       - name: Publish to VS Code Marketplace (Trusted Publishing)
         if: ${{ github.event.inputs.target != 'openvsx' }}
         run: npx --yes @vscode/vsce@latest publish --oidc --no-dependencies --skip-duplicate --packagePath ghostcoder.vsix

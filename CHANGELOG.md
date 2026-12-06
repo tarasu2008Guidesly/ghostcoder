@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.2
+- Extension page shows the email address for support and feedback.
+
 ## 1.0.1
 - Contact line on the extension page now shows only the email address.
 
