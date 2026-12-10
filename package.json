@@ -2,7 +2,7 @@
   "name": "ghostcoder-for-qa",
   "displayName": "GhostCoder for QA",
   "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API.",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "publisher": "ghostcoder-qa",
   "author": {
     "name": "Thennarasu Dinamani",
@@ -242,6 +242,11 @@
           "type": "boolean",
           "default": true,
           "description": "Turn automatic ghost-text suggestions on or off."
+        },
+        "ghostcoder.testCaseFiles": {
+          "type": "boolean",
+          "default": true,
+          "description": "In testwhisper projects, suggest the next step as ghost text while you write plain-English test cases (.md / .txt in tests/cases/). Uses the project's own AI model from ai.config."
         },
         "ghostcoder.ollamaUrl": {
           "type": "string",

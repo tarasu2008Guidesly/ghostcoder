@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.0
+- Grey text while you write plain-English test cases (`tests/cases/*.md`, `*.txt`) in testwhisper projects: the next step comes from the project's own testwhisper (0.3.0 or newer) and its AI model. Setting: **GhostCoder: Test Case Files**. **GhostCoder: Diagnose** explains why a test case file gets no suggestion.
+
 ## 1.0.2
 - Extension page shows the email address for support and feedback.
 
