@@ -62,6 +62,22 @@ You can also press Enter and wait for grey text, then press **Tab**. Keep the cu
 
 If the browser can't reach the page (VPN, unusual login, bot blocking), choose **Paste HTML instead**: copy the page's outerHTML from DevTools and the same process runs on it.
 
+## Plain-English test cases (.md) with testwhisper
+
+In a **testwhisper** project (`npm init testwhisper@latest`), GhostCoder also writes grey text while you write test cases in `tests/cases/*.md` or `*.txt`:
+
+```markdown
+# Log in with a good password
+1. Open /login
+2. Type "demo" in Username
+3. Type the secret TEST_PASSWORD in Password   ← you typed "3. Ty", the rest is grey: press Tab
+```
+
+- Put the cursor at the end of a step line, or on an empty line under it. Press **Tab** to accept, or **Alt+\\** to ask now.
+- The line comes from the project's own testwhisper (`testwhisper cases next`), so it uses the project's format, its AI model from `ai.config` and its notes in `knowledge/`. Needs testwhisper **0.3.0** or newer and Node.js.
+- Only test case files get this: other Markdown files stay quiet. Turn it off with the setting **GhostCoder: Test Case Files**.
+- Nothing shows? Run **GhostCoder: Diagnose** with the test case file open.
+
 ## Data-driven tests with Excel
 
 Write a loop that reads from Excel:
@@ -168,6 +184,9 @@ Until it is published to npm, run it from the repository: `node path/to/ghostcod
 - uses: actions/upload-artifact@v4
   with: { name: test-cases, path: test-cases }
 ```
+
+## v1.1.0
+- **Grey text in plain-English test cases** — in testwhisper projects, the next step of a `.md` / `.txt` test case is suggested as you type, from the project's own testwhisper and AI model. See "Plain-English test cases (.md) with testwhisper" above.
 
 ## Contact
 Suggestions and feedback are welcome: **[tarasu2008@gmail.com](mailto:tarasu2008@gmail.com)** — Thennarasu Dinamani.

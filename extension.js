@@ -22,6 +22,7 @@ const tcin = require('./lib/tcinput');
 const { readSheets } = require('./lib/xlsxread');
 const runner = require('./lib/runner');
 const { createExcelData, needsExcelSetup } = require('./lib/excel-command');
+const tw = require('./lib/testwhisper');
 
 let statusItem;
 let currentRequest = null;
@@ -254,10 +255,89 @@ async function generate(doc, position, { manual, token, label, writeTest, onProg
   }
 }
 
+// ---------- plain-English test cases in testwhisper projects (.md / .txt) ----------
+
+const twCache = new Map(); // folder of a file → { project, at }
+let twWarned = false;
+
+function twProject(file) {
+  const dir = path.dirname(file);
+  const hit = twCache.get(dir);
+  // Looked up again every 30s, so installing or updating testwhisper is noticed without a restart
+  if (hit && Date.now() - hit.at < 30000) return hit.project;
+  const project = tw.findProject(file);
+  twCache.set(dir, { project, at: Date.now() });
+  return project;
+}
+
+// undefined = not a test case file (the normal code suggestions handle it); null or [] = no suggestion here.
+async function testCaseSuggestion(doc, position, manual, token) {
+  const c = cfg();
+  if (c.get('testCaseFiles') === false || doc.isUntitled || !/\.(md|txt)$/i.test(doc.fileName)) return undefined;
+  const project = twProject(doc.fileName);
+  if (!tw.isCaseFile(project, doc.fileName)) return undefined;
+  if (!c.get('enabled') && !manual) return null;
+  if (!project.supported) {
+    if (!twWarned) {
+      twWarned = true;
+      log(`testwhisper ${project.version} is too old for test case suggestions (needs 0.3.0 or newer).`);
+      vscode.window.showInformationMessage(`GhostCoder: update testwhisper to get suggestions while you write test cases (you have ${project.version}, it needs 0.3.0). Run: npm i -D testwhisper@latest`);
+    }
+    return null;
+  }
+  const lines = doc.getText().split(/\r?\n/);
+  if (!tw.shouldSuggest(lines, position.line, position.character)) return null;
+  const typed = lines[position.line].slice(0, position.character);
+  // The answer depends on the test case above the cursor and what is typed on this line
+  let start = position.line - 1;
+  while (start > 0 && !/^\s*#{1,6}\s/.test(lines[start])) start--;
+  const key = 'tw|' + doc.fileName + '|' + lines.slice(start, position.line).join('\n') + '|' + typed.trim();
+
+  let suggestion = cache.get(key);
+  if (suggestion === undefined) {
+    if (!manual) {
+      await sleep(c.get('debounceMs'));
+      if (token.isCancellationRequested) return null;
+    }
+    if (currentRequest) currentRequest.abort();
+    const controller = new AbortController();
+    const sub = token.onCancellationRequested(() => controller.abort());
+    const req = { abort: () => controller.abort(), promise: Promise.resolve('') };
+    currentRequest = req;
+    const t0 = Date.now();
+    setStatus('loading');
+    log(`→ test case line ${position.line + 1} of ${path.basename(doc.fileName)} (testwhisper ${project.version})`);
+    try {
+      req.promise = tw.suggestNext(project, doc.getText(), position.line, { signal: controller.signal, log });
+      suggestion = await req.promise;
+      if (controller.signal.aborted) return null;
+      cache.set(key, suggestion);
+      if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+      lastResult = `test case line in ${((Date.now() - t0) / 1000).toFixed(1)}s`;
+      log(`← ${suggestion ? JSON.stringify(suggestion) : 'no suggestion'} (${lastResult})`);
+      setStatus('idle');
+    } catch (err) {
+      log('✖ testwhisper: ' + err.message);
+      setStatus('error');
+      return null;
+    } finally {
+      sub.dispose();
+      if (currentRequest === req) currentRequest = null;
+    }
+  }
+  const insert = tw.lineToInsert(typed, suggestion);
+  if (!insert) return null;
+  const indent = typed.length - typed.trimStart().length;
+  return [new vscode.InlineCompletionItem(insert, new vscode.Range(position.line, indent, position.line, position.character))];
+}
+
 const provider = {
   async provideInlineCompletionItems(doc, position, context, token) {
     const c = cfg();
     const manual = context.triggerKind === vscode.InlineCompletionTriggerKind.Invoke;
+    // Test case files are checked first: Markdown is off for code suggestions, but on for test cases
+    const caseItems = await testCaseSuggestion(doc, position, manual, token);
+    if (caseItems !== undefined) return caseItems || undefined;
     if (!c.get('enabled') && !manual) return;
     if (c.get('disabledLanguages').includes(doc.languageId)) return;
     const offset = doc.offsetAt(position);
@@ -1405,6 +1485,15 @@ async function diagnose() {
       L('    Name it *.spec.ts or *.test.ts (or put it in a tests/ or e2e/ folder) and save it.');
     }
     if (ed.document.isUntitled) L('  ⚠ File is not saved yet (Untitled). Save it as e.g. tests/login.spec.ts.');
+  }
+  if (ed && /\.(md|txt)$/i.test(ed.document.fileName)) {
+    const project = tw.findProject(ed.document.fileName);
+    if (!project) L('  Test case file? No testwhisper project found above it (needs node_modules/testwhisper and ai.config). Run npm install in the project.');
+    else if (!tw.isCaseFile(project, ed.document.fileName)) L('  Not a test case file: suggestions for .md/.txt only come inside tests/cases/ (not README or _ folders).');
+    else {
+      L(`  Test case file in a testwhisper ${project.version} project${project.supported ? '' : '   ⚠ needs 0.3.0 or newer: npm i -D testwhisper@latest'}. Suggestions come from its AI model (ai.config).`);
+      if (cfg().get('testCaseFiles') === false) L('  ⚠ "GhostCoder: Test Case Files" is off in the settings.');
+    }
   }
   const inline = vscode.workspace.getConfiguration('editor').get('inlineSuggest.enabled');
   L(`VS Code "Editor › Inline Suggest: Enabled": ${inline}${inline === false ? '   ⚠ must be ON for ghost text' : ''}`);
