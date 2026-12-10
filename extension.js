@@ -286,14 +286,29 @@ async function testCaseSuggestion(doc, position, manual, token) {
     return null;
   }
   const lines = doc.getText().split(/\r?\n/);
-  if (!tw.shouldSuggest(lines, position.line, position.character)) return null;
+  // Right under a title with no steps: the whole test case. Otherwise: the line being typed, or the next one.
+  const wholeCase = tw.needsSteps(lines, position.line, position.character);
+  if (!wholeCase && !tw.shouldSuggest(lines, position.line, position.character)) return null;
   const typed = lines[position.line].slice(0, position.character);
   // The answer depends on the test case above the cursor and what is typed on this line
   let start = position.line - 1;
   while (start > 0 && !/^\s*#{1,6}\s/.test(lines[start])) start--;
-  const key = 'tw|' + doc.fileName + '|' + lines.slice(start, position.line).join('\n') + '|' + typed.trim();
+  const key = (wholeCase ? 'tw-steps|' : 'tw|') + doc.fileName + '|' + lines.slice(start, position.line).join('\n') + '|' + typed.trim();
 
   let suggestion = cache.get(key);
+  if (suggestion === undefined && !wholeCase) {
+    // Instant first, with no AI: real button, field and page names. Only if there is none, the AI is asked.
+    try {
+      const quick = await tw.suggestNext(project, doc.getText(), position.line, { quick: true, timeoutMs: 5000, log });
+      if (quick && tw.lineToInsert(typed, quick)) {
+        suggestion = quick;
+        cache.set(key, suggestion);
+        log(`← quick ${JSON.stringify(quick)}`);
+      }
+    } catch (err) {
+      log('✖ testwhisper (quick): ' + err.message);
+    }
+  }
   if (suggestion === undefined) {
     if (!manual) {
       await sleep(c.get('debounceMs'));
@@ -306,14 +321,16 @@ async function testCaseSuggestion(doc, position, manual, token) {
     currentRequest = req;
     const t0 = Date.now();
     setStatus('loading');
-    log(`→ test case line ${position.line + 1} of ${path.basename(doc.fileName)} (testwhisper ${project.version})`);
+    log(`→ test case ${wholeCase ? 'steps under the title' : 'line'} ${position.line + 1} of ${path.basename(doc.fileName)} (testwhisper ${project.version})`);
     try {
-      req.promise = tw.suggestNext(project, doc.getText(), position.line, { signal: controller.signal, log });
+      req.promise = wholeCase
+        ? tw.writeSteps(project, doc.getText(), position.line, { signal: controller.signal, log }).then((steps) => steps.join('\n'))
+        : tw.suggestNext(project, doc.getText(), position.line, { signal: controller.signal, log });
       suggestion = await req.promise;
       if (controller.signal.aborted) return null;
       cache.set(key, suggestion);
       if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
-      lastResult = `test case line in ${((Date.now() - t0) / 1000).toFixed(1)}s`;
+      lastResult = `test case ${wholeCase ? 'steps' : 'line'} in ${((Date.now() - t0) / 1000).toFixed(1)}s`;
       log(`← ${suggestion ? JSON.stringify(suggestion) : 'no suggestion'} (${lastResult})`);
       setStatus('idle');
     } catch (err) {
@@ -325,10 +342,97 @@ async function testCaseSuggestion(doc, position, manual, token) {
       if (currentRequest === req) currentRequest = null;
     }
   }
+  if (wholeCase) {
+    if (!suggestion) return null;
+    return [new vscode.InlineCompletionItem(suggestion, new vscode.Range(position.line, 0, position.line, position.character))];
+  }
   const insert = tw.lineToInsert(typed, suggestion);
   if (!insert) return null;
   const indent = typed.length - typed.trimStart().length;
   return [new vscode.InlineCompletionItem(insert, new vscode.Range(position.line, indent, position.line, position.character))];
+}
+
+
+// Buttons above each test case in a testwhisper test case file: ✨ Write steps, ➕ Negative & boundary cases, ▶ Run.
+const caseLens = {
+  // Read when VS Code asks, because lensEmitter is set up further down
+  get onDidChangeCodeLenses() {
+    return lensEmitter.event;
+  },
+  provideCodeLenses(doc) {
+    if (!cfg().get('codeLens') || cfg().get('testCaseFiles') === false) return [];
+    const project = twProject(doc.fileName);
+    if (!tw.isCaseFile(project, doc.fileName) || !project.supported) return [];
+    const lines = doc.getText().split(/\r?\n/);
+    const lenses = [];
+    let first = true;
+    for (let i = 0; i < lines.length; i++) {
+      const heading = lines[i].match(/^\s*#{1,6}\s+(.*\S)\s*$/);
+      if (!heading) continue;
+      const at = new vscode.Range(i, 0, i, 0);
+      const title = heading[1].trim();
+      if (tw.needsSteps(lines, i + 1, 0) || (i + 1 >= lines.length)) {
+        lenses.push(new vscode.CodeLens(at, { title: '✨ Write steps', tooltip: 'The AI writes all the steps of this test case from its title', command: 'ghostcoder.twWriteSteps', arguments: [doc.uri, i] }));
+      } else {
+        lenses.push(new vscode.CodeLens(at, { title: '▶ Run', tooltip: 'Run only this test case', command: 'ghostcoder.twRunCase', arguments: [doc.uri, title] }));
+      }
+      if (first) {
+        lenses.push(new vscode.CodeLens(at, { title: '➕ Negative & boundary cases', tooltip: 'Adds the test cases that are missing in this file (wrong input, empty fields, limits), marked for your review', command: 'ghostcoder.twCompleteCases', arguments: [doc.uri] }));
+        first = false;
+      }
+    }
+    return lenses;
+  },
+};
+
+function twTerminal(project) {
+  const existing = vscode.window.terminals.find((t) => t.name === 'testwhisper' && t.exitStatus === undefined);
+  const term = existing || vscode.window.createTerminal({ name: 'testwhisper', cwd: project.dir });
+  term.show(true);
+  return term;
+}
+
+async function twWriteSteps(uri, titleLine) {
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const project = twProject(doc.fileName);
+  if (!project) return vscode.window.showWarningMessage('GhostCoder: no testwhisper project found for this file. Run npm install in the project.');
+  await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'GhostCoder: writing the steps with testwhisper…', cancellable: true }, async (_progress, token) => {
+    const controller = new AbortController();
+    token.onCancellationRequested(() => controller.abort());
+    try {
+      const steps = await tw.writeSteps(project, doc.getText(), titleLine + 1, { signal: controller.signal, log });
+      if (controller.signal.aborted) return;
+      if (!steps.length) return vscode.window.showInformationMessage('GhostCoder: no steps were written. Try a clearer title, or a bigger model in ai.config.');
+      const edit = new vscode.WorkspaceEdit();
+      const lines = doc.getText().split(/\r?\n/);
+      const below = lines[titleLine + 1];
+      if (below === undefined) edit.insert(uri, new vscode.Position(titleLine, lines[titleLine].length), '\n' + steps.join('\n'));
+      // The empty line under the title becomes the steps
+      else if (!below.trim()) edit.replace(uri, new vscode.Range(titleLine + 1, 0, titleLine + 1, below.length), steps.join('\n'));
+      else edit.insert(uri, new vscode.Position(titleLine + 1, 0), steps.join('\n') + '\n');
+      await vscode.workspace.applyEdit(edit);
+      log(`✨ ${steps.length} steps written under line ${titleLine + 1}`);
+    } catch (err) {
+      vscode.window.showErrorMessage('GhostCoder: ' + err.message);
+    }
+  });
+}
+
+async function twCompleteCases(uri) {
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const project = twProject(doc.fileName);
+  if (!project) return;
+  if (doc.isDirty) await doc.save();
+  // In the terminal, so the QA sees what is added; the file reloads by itself
+  twTerminal(project).sendText(`npx testwhisper cases complete "${doc.fileName}"`);
+}
+
+async function twRunCase(uri, title) {
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const project = twProject(doc.fileName);
+  if (!project) return;
+  if (doc.isDirty) await doc.save();
+  twTerminal(project).sendText(tw.runCommand(project, title));
 }
 
 const provider = {
@@ -1601,6 +1705,10 @@ function activate(context) {
     statusItem,
     vscode.languages.registerInlineCompletionItemProvider({ pattern: '**' }, provider),
     vscode.languages.registerCodeLensProvider({ pattern: '**/*.{ts,js,mjs,cjs,tsx,jsx}' }, codeLens),
+    vscode.languages.registerCodeLensProvider({ pattern: '**/tests/cases/**/*.{md,txt}' }, caseLens),
+    vscode.commands.registerCommand('ghostcoder.twWriteSteps', (uri, line) => twWriteSteps(uri, line)),
+    vscode.commands.registerCommand('ghostcoder.twCompleteCases', (uri) => twCompleteCases(uri)),
+    vscode.commands.registerCommand('ghostcoder.twRunCase', (uri, title) => twRunCase(uri, title)),
 
     vscode.commands.registerCommand('ghostcoder.toggle', async () => {
       const now = !cfg().get('enabled');

@@ -1,7 +1,13 @@
 # Changelog
 
 ## 1.1.0
-- Grey text while you write plain-English test cases (`tests/cases/*.md`, `*.txt`) in testwhisper projects: the next step comes from the project's own testwhisper (0.3.0 or newer) and its AI model. Setting: **GhostCoder: Test Case Files**. **GhostCoder: Diagnose** explains why a test case file gets no suggestion.
+Less typing while you write plain-English test cases (`tests/cases/*.md`, `*.txt`) in testwhisper projects (testwhisper 0.3.0 or newer):
+- **Type a title, press Enter:** the whole test case appears as grey text. Tab keeps it.
+- **Titles and steps are finished as you type**, and the next step is suggested.
+- **Instant suggestions with no AI**, using the real button, field, dropdown, checkbox and page names of your app.
+- **Buttons above each test case:** ✨ Write steps, ▶ Run (only this test case), ➕ Negative & boundary cases.
+- Works in projects where testwhisper was added with `--add` (ai.config in `ai-tests/`).
+- Setting: **GhostCoder: Test Case Files**. **GhostCoder: Diagnose** explains why a test case file gets no suggestion.
 
 ## 1.0.2
 - Extension page shows the email address for support and feedback.

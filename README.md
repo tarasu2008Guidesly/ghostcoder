@@ -73,7 +73,21 @@ In a **testwhisper** project (`npm init testwhisper@latest`), GhostCoder also wr
 3. Type the secret TEST_PASSWORD in Password   ← you typed "3. Ty", the rest is grey: press Tab
 ```
 
-- Put the cursor at the end of a step line, or on an empty line under it. Press **Tab** to accept, or **Alt+\\** to ask now.
+**Type only the title, and press Enter:** the whole test case appears in grey under it. Press **Tab** to keep it.
+
+```markdown
+# Log in with a wrong password
+1. Open /login                                   ← all grey, from the title alone
+2. Type "demo" in Username
+3. Type "wrong123" in Password
+4. Click "Sign in"
+Expected: "Invalid username or password" appears
+```
+
+- **Titles are finished too:** `# Load the home page` → ` and check the logo is visible`.
+- **Instant, with the real names of your app:** `Click` → `Click "Sign in"`, `Type` → `Type "sam.lee@example.com" in Email`, `Choose` → a real dropdown, `Tick` → a real checkbox. These need no AI, so they show at once. The names come from your test cases, from steps that passed, and from pages learned with `npx testwhisper cases page /login`.
+- **Buttons above each test case:** **✨ Write steps** (for a title with no steps), **▶ Run** (only this test case), **➕ Negative & boundary cases** (adds the missing ones to the file, marked for your review).
+- Put the cursor at the end of a line, or on an empty line under it. Press **Tab** to accept, **Esc** to ignore, or **Alt+\\** to ask now.
 - The line comes from the project's own testwhisper (`testwhisper cases next`), so it uses the project's format, its AI model from `ai.config` and its notes in `knowledge/`. Needs testwhisper **0.3.0** or newer and Node.js.
 - Only test case files get this: other Markdown files stay quiet. Turn it off with the setting **GhostCoder: Test Case Files**.
 - Nothing shows? Run **GhostCoder: Diagnose** with the test case file open.
@@ -186,7 +200,7 @@ Until it is published to npm, run it from the repository: `node path/to/ghostcod
 ```
 
 ## v1.1.0
-- **Grey text in plain-English test cases** — in testwhisper projects, the next step of a `.md` / `.txt` test case is suggested as you type, from the project's own testwhisper and AI model. See "Plain-English test cases (.md) with testwhisper" above.
+- **Less typing in plain-English test cases** — in testwhisper projects: the whole test case from its title, titles and steps finished as you type, instant suggestions with the real names of your app, and ✨ Write steps / ▶ Run / ➕ Negative & boundary buttons. See "Plain-English test cases (.md) with testwhisper" above.
 
 ## Contact
 Suggestions and feedback are welcome: **[tarasu2008@gmail.com](mailto:tarasu2008@gmail.com)** — Thennarasu Dinamani.

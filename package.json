@@ -181,6 +181,18 @@
       {
         "command": "ghostcoder.revealTest",
         "title": "GhostCoder: Go to Test"
+      },
+      {
+        "command": "ghostcoder.twWriteSteps",
+        "title": "GhostCoder: Write the steps of this test case (testwhisper)"
+      },
+      {
+        "command": "ghostcoder.twCompleteCases",
+        "title": "GhostCoder: Add negative & boundary test cases (testwhisper)"
+      },
+      {
+        "command": "ghostcoder.twRunCase",
+        "title": "GhostCoder: Run this test case (testwhisper)"
       }
     ],
     "keybindings": [
@@ -424,6 +436,18 @@
         },
         {
           "command": "ghostcoder.revealTest",
+          "when": "false"
+        },
+        {
+          "command": "ghostcoder.twWriteSteps",
+          "when": "false"
+        },
+        {
+          "command": "ghostcoder.twCompleteCases",
+          "when": "false"
+        },
+        {
+          "command": "ghostcoder.twRunCase",
           "when": "false"
         }
       ],

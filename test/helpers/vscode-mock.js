@@ -41,10 +41,11 @@ function createVscode(config = {}) {
     constructor() { this.ops = []; }
     insert(u, p, t) { this.ops.push({ u, s: p, e: p, t }); }
     replace(u, r, t) { this.ops.push({ u, s: r.start, e: r.end, t }); }
+    delete(u, r) { this.ops.push({ u, s: r.start, e: r.end, t: '' }); }
   }
   const docs = [];
   const registry = {};
-  const lenses = { provider: null };
+  const lenses = { provider: null, all: [] };
   const inline = { provider: null };
   const messages = [];
   const memento = new Map();
@@ -90,7 +91,8 @@ function createVscode(config = {}) {
       activeTextEditor: null,
       createOutputChannel: () => ({ appendLine: (m) => messages.push('LOG ' + m), show() {}, dispose() {} }),
       registerTreeDataProvider: (id, p) => { vscode.trees = vscode.trees || {}; vscode.trees[id] = p; return { dispose() {} }; },
-      createTerminal: () => ({ show() {}, sendText(t) { messages.push('TERM ' + t); } }),
+      terminals: [],
+      createTerminal: (o) => { const t = { name: o && o.name, cwd: o && o.cwd, exitStatus: undefined, show() {}, sendText(x) { messages.push('TERM ' + x); } }; vscode.window.terminals.push(t); return t; },
       createStatusBarItem: () => (vscode.statusItem = { text: '', show() {}, dispose() {} }),
       showInformationMessage: async (m, ...rest) => {
         const o = rest[0] && typeof rest[0] === 'object' ? rest[0] : {};
@@ -115,7 +117,8 @@ function createVscode(config = {}) {
     },
     languages: {
       registerInlineCompletionItemProvider: (s, p) => { inline.provider = p; return { dispose() {} }; },
-      registerCodeLensProvider: (s, p) => { lenses.provider = p; return { dispose() {} }; },
+      // The first one is the code provider (most tests use it); all of them are kept with their file pattern
+      registerCodeLensProvider: (s, p) => { if (!lenses.provider) lenses.provider = p; lenses.all.push({ pattern: s.pattern, provider: p }); return { dispose() {} }; },
     },
     commands: {
       registerCommand: (n, f) => { registry[n] = f; return { dispose() {} }; },
@@ -146,6 +149,7 @@ function createVscode(config = {}) {
       workspaceState: { get: (k) => memento.get(k), update: async (k, v) => memento.set(k, v), keys: () => [...memento.keys()] },
       extension: { packageJSON: { version: 'test' } },
     },
+    caseLensTitles(doc) { const p = lenses.all.find((l) => /tests\/cases/.test(l.pattern)); return (p.provider.provideCodeLenses(doc) || []).map((l) => l.command.title); },
     lensTitles(doc) { return (lenses.provider.provideCodeLenses(doc) || []).map((l) => l.command.title); },
     open(fileName, text) { const d = new Doc(fileName, text); docs.push(d); vscode.window.activeTextEditor = { document: d, selection: { active: new Position(0, 0), isEmpty: true }, revealRange() {} }; return d; },
   };
