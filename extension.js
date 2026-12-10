@@ -296,6 +296,19 @@ async function testCaseSuggestion(doc, position, manual, token) {
   const key = (wholeCase ? 'tw-steps|' : 'tw|') + doc.fileName + '|' + lines.slice(start, position.line).join('\n') + '|' + typed.trim();
 
   let suggestion = cache.get(key);
+  if (suggestion === undefined && wholeCase) {
+    // The whole test case at once, instantly with no AI: the page, its fields with test data, its button, the result
+    try {
+      const steps = await tw.writeSteps(project, doc.getText(), position.line, { quick: true, log });
+      if (steps.length) {
+        suggestion = steps.join('\n');
+        cache.set(key, suggestion);
+        log(`← quick case (${steps.length} lines)`);
+      }
+    } catch (err) {
+      log('✖ testwhisper (quick case): ' + err.message);
+    }
+  }
   if (suggestion === undefined && !wholeCase) {
     // Instant first, with no AI: real button, field and page names. Only if there is none, the AI is asked.
     try {
@@ -372,7 +385,8 @@ const caseLens = {
       const at = new vscode.Range(i, 0, i, 0);
       const title = heading[1].trim();
       if (tw.needsSteps(lines, i + 1, 0) || (i + 1 >= lines.length)) {
-        lenses.push(new vscode.CodeLens(at, { title: '✨ Write steps', tooltip: 'The AI writes all the steps of this test case from its title', command: 'ghostcoder.twWriteSteps', arguments: [doc.uri, i] }));
+        lenses.push(new vscode.CodeLens(at, { title: '⚡ Write steps', tooltip: 'Writes the steps instantly with the real names of your pages (no AI). Edit what does not fit.', command: 'ghostcoder.twWriteSteps', arguments: [doc.uri, i, true] }));
+        lenses.push(new vscode.CodeLens(at, { title: '✨ Write with AI', tooltip: 'The AI writes the steps from the title. Slower: up to a few minutes when the AI runs on the CPU.', command: 'ghostcoder.twWriteSteps', arguments: [doc.uri, i, false] }));
       } else {
         lenses.push(new vscode.CodeLens(at, { title: '▶ Run', tooltip: 'Run only this test case', command: 'ghostcoder.twRunCase', arguments: [doc.uri, title] }));
       }
@@ -392,15 +406,31 @@ function twTerminal(project) {
   return term;
 }
 
-async function twWriteSteps(uri, titleLine) {
+async function twWriteSteps(uri, titleLine, quick = false) {
   const doc = await vscode.workspace.openTextDocument(uri);
   const project = twProject(doc.fileName);
   if (!project) return vscode.window.showWarningMessage('GhostCoder: no testwhisper project found for this file. Run npm install in the project.');
-  await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'GhostCoder: writing the steps with testwhisper…', cancellable: true }, async (_progress, token) => {
+  const title = quick ? 'GhostCoder: writing the steps…' : 'GhostCoder: the AI is writing the steps…';
+  await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title, cancellable: true }, async (progress, token) => {
     const controller = new AbortController();
     token.onCancellationRequested(() => controller.abort());
+    const t0 = Date.now();
+    // A small model on the CPU can take minutes: show that it is still working
+    const timer = quick ? null : setInterval(() => {
+      const s = Math.round((Date.now() - t0) / 1000);
+      progress.report({ message: `${s}s${s > 30 ? ' — the AI is slow on this computer. Cancel and use ⚡ Write steps for instant steps.' : ''}` });
+    }, 1000);
     try {
-      const steps = await tw.writeSteps(project, doc.getText(), titleLine + 1, { signal: controller.signal, log });
+      let steps;
+      try {
+        steps = await tw.writeSteps(project, doc.getText(), titleLine + 1, { quick, signal: controller.signal, log });
+      } catch (err) {
+        if (quick || controller.signal.aborted) throw err;
+        // The AI did not answer: the instant steps instead, so the tester still gets something to edit
+        log('✖ AI steps: ' + err.message + ' — using the instant steps');
+        steps = await tw.writeSteps(project, doc.getText(), titleLine + 1, { quick: true, log });
+        vscode.window.showWarningMessage(`GhostCoder: the AI did not answer (${err.message}). Wrote the instant steps instead: edit what does not fit.`);
+      }
       if (controller.signal.aborted) return;
       if (!steps.length) return vscode.window.showInformationMessage('GhostCoder: no steps were written. Try a clearer title, or a bigger model in ai.config.');
       const edit = new vscode.WorkspaceEdit();
@@ -411,9 +441,11 @@ async function twWriteSteps(uri, titleLine) {
       else if (!below.trim()) edit.replace(uri, new vscode.Range(titleLine + 1, 0, titleLine + 1, below.length), steps.join('\n'));
       else edit.insert(uri, new vscode.Position(titleLine + 1, 0), steps.join('\n') + '\n');
       await vscode.workspace.applyEdit(edit);
-      log(`✨ ${steps.length} steps written under line ${titleLine + 1}`);
+      log(`✨ ${steps.length} steps written under line ${titleLine + 1} in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     } catch (err) {
       vscode.window.showErrorMessage('GhostCoder: ' + err.message);
+    } finally {
+      if (timer) clearInterval(timer);
     }
   });
 }
@@ -1706,7 +1738,7 @@ function activate(context) {
     vscode.languages.registerInlineCompletionItemProvider({ pattern: '**' }, provider),
     vscode.languages.registerCodeLensProvider({ pattern: '**/*.{ts,js,mjs,cjs,tsx,jsx}' }, codeLens),
     vscode.languages.registerCodeLensProvider({ pattern: '**/tests/cases/**/*.{md,txt}' }, caseLens),
-    vscode.commands.registerCommand('ghostcoder.twWriteSteps', (uri, line) => twWriteSteps(uri, line)),
+    vscode.commands.registerCommand('ghostcoder.twWriteSteps', (uri, line, quick) => twWriteSteps(uri, line, quick === true)),
     vscode.commands.registerCommand('ghostcoder.twCompleteCases', (uri) => twCompleteCases(uri)),
     vscode.commands.registerCommand('ghostcoder.twRunCase', (uri, title) => twRunCase(uri, title)),
 

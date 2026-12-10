@@ -5,7 +5,8 @@ Less typing while you write plain-English test cases (`tests/cases/*.md`, `*.txt
 - **Type a title, press Enter:** the whole test case appears as grey text. Tab keeps it.
 - **Titles and steps are finished as you type**, and the next step is suggested.
 - **Instant suggestions with no AI**, using the real button, field, dropdown, checkbox and page names of your app.
-- **Buttons above each test case:** ✨ Write steps, ▶ Run (only this test case), ➕ Negative & boundary cases.
+- **Instant, with no AI:** a title is finished as you type (`# Book a boat trip` → `with valid details`), and the empty line under a title gets the whole test case at once from the real names of your pages.
+- **Buttons above each test case:** ⚡ Write steps (instant), ✨ Write with AI (shows the seconds; falls back to the instant steps if the AI does not answer), ▶ Run (only this test case), ➕ Negative & boundary cases.
 - Works in projects where testwhisper was added with `--add` (ai.config in `ai-tests/`).
 - Setting: **GhostCoder: Test Case Files**. **GhostCoder: Diagnose** explains why a test case file gets no suggestion.
 

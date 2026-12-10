@@ -86,7 +86,7 @@ Expected: "Invalid username or password" appears
 
 - **Titles are finished too:** `# Load the home page` → ` and check the logo is visible`.
 - **Instant, with the real names of your app:** `Click` → `Click "Sign in"`, `Type` → `Type "sam.lee@example.com" in Email`, `Choose` → a real dropdown, `Tick` → a real checkbox. These need no AI, so they show at once. The names come from your test cases, from steps that passed, and from pages learned with `npx testwhisper cases page /login`.
-- **Buttons above each test case:** **✨ Write steps** (for a title with no steps), **▶ Run** (only this test case), **➕ Negative & boundary cases** (adds the missing ones to the file, marked for your review).
+- **Buttons above each test case:** **⚡ Write steps** (instant, no AI: the page, its fields with test data, its button, the result) and **✨ Write with AI** (for a title with no steps; slower when the AI runs on the CPU, and falls back to the instant steps if it does not answer), **▶ Run** (only this test case), **➕ Negative & boundary cases** (adds the missing ones to the file, marked for your review).
 - Put the cursor at the end of a line, or on an empty line under it. Press **Tab** to accept, **Esc** to ignore, or **Alt+\\** to ask now.
 - The line comes from the project's own testwhisper (`testwhisper cases next`), so it uses the project's format, its AI model from `ai.config` and its notes in `knowledge/`. Needs testwhisper **0.3.0** or newer and Node.js.
 - Only test case files get this: other Markdown files stay quiet. Turn it off with the setting **GhostCoder: Test Case Files**.
@@ -200,7 +200,7 @@ Until it is published to npm, run it from the repository: `node path/to/ghostcod
 ```
 
 ## v1.1.0
-- **Less typing in plain-English test cases** — in testwhisper projects: the whole test case from its title, titles and steps finished as you type, instant suggestions with the real names of your app, and ✨ Write steps / ▶ Run / ➕ Negative & boundary buttons. See "Plain-English test cases (.md) with testwhisper" above.
+- **Less typing in plain-English test cases** — in testwhisper projects: the whole test case from its title, titles and steps finished as you type, instant suggestions with the real names of your app, and ⚡ Write steps / ✨ Write with AI / ▶ Run / ➕ Negative & boundary buttons. See "Plain-English test cases (.md) with testwhisper" above.
 
 ## Contact
 Suggestions and feedback are welcome: **[tarasu2008@gmail.com](mailto:tarasu2008@gmail.com)** — Thennarasu Dinamani.

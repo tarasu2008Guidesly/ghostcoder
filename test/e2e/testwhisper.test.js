@@ -21,6 +21,8 @@ const args = process.argv.slice(2);
 fs.writeFileSync(__dirname + '/last-call.json', JSON.stringify({ args, text, cwd: process.cwd() }));
 if (text.includes('FAIL')) { console.error('❌ Could not reach http://127.0.0.1:11434. Is Ollama running?'); process.exit(1); }
 const line = Number(args[args.indexOf('--line') + 1]);
+if (args.includes('steps') && args.includes('--quick')) { console.log(JSON.stringify({ line, steps: text.includes('NOQUICK') ? [] : ['1. Open /', '2. Click "Go"', 'Expected: a success message appears'], source: 'quick' })); process.exit(0); }
+if (args.includes('steps') && text.includes('NOAI')) { console.error('❌ testwhisper did not answer'); process.exit(1); }
 if (args.includes('steps')) { console.log(JSON.stringify({ line, steps: ['1. Open /login', '2. Click "Sign in"', 'Expected: "Welcome" appears'] })); process.exit(0); }
 if (args.includes('--quick') && !text.includes('QUICK')) { console.log(JSON.stringify({ line, text: '', source: '' })); process.exit(0); }
 const answer = () => console.log(JSON.stringify({ line, text: text.includes('NUMBERED') ? '3. Click "Sign in"' : 'Click "Sign in"', source: args.includes('--quick') ? 'quick' : 'ai' }));
@@ -165,8 +167,15 @@ test('right under a title with no steps, the whole test case is offered as grey 
   const token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) };
   const doc = new vs.Doc(path.join(dir, 'tests/cases/login.md'), '# Log in with a wrong password\n\n# Other\n1. Open /\n');
   doc.languageId = 'markdown';
+  // Instantly, with no AI
   const items = await vs.inline.provider.provideInlineCompletionItems(doc, new vs.Position(1, 0), { triggerKind: 1 }, token);
-  assert.strictEqual(items[0].insertText, '1. Open /login\n2. Click "Sign in"\nExpected: "Welcome" appears');
+  assert.strictEqual(items[0].insertText, '1. Open /\n2. Click "Go"\nExpected: a success message appears');
+  assert.deepStrictEqual(lastCall(dir).args, ['cases', 'steps', '--line', '2', '--quick', '--stdin', '--json']);
+  // No instant answer: the AI writes them
+  const slow = new vs.Doc(path.join(dir, 'tests/cases/other.md'), '# NOQUICK case\n\n');
+  slow.languageId = 'markdown';
+  const ai = await vs.inline.provider.provideInlineCompletionItems(slow, new vs.Position(1, 0), { triggerKind: 1 }, token);
+  assert.strictEqual(ai[0].insertText, '1. Open /login\n2. Click "Sign in"\nExpected: "Welcome" appears');
   assert.deepStrictEqual(lastCall(dir).args, ['cases', 'steps', '--line', '2', '--stdin', '--json']);
 
   // A half-typed title is finished
@@ -193,12 +202,23 @@ test('buttons above test cases: Write steps for an empty one, Run for the others
   const doc = vs.open(file, '# Log in\n1. Open /login\n\n# Wrong password (2)\n\n# Empty\n');
   doc.languageId = 'markdown';
   vs.docs.push(doc);
-  assert.deepStrictEqual(vs.caseLensTitles(doc), ['▶ Run', '➕ Negative & boundary cases', '✨ Write steps', '✨ Write steps']);
+  assert.deepStrictEqual(vs.caseLensTitles(doc), ['▶ Run', '➕ Negative & boundary cases', '⚡ Write steps', '✨ Write with AI', '⚡ Write steps', '✨ Write with AI']);
   assert.deepStrictEqual(vs.caseLensTitles(new vs.Doc(path.join(dir, 'README.md'), '# Project\n')), []);
 
-  // ✨ Write steps: the steps go right under the title
-  await vs.commands.executeCommand('ghostcoder.twWriteSteps', doc.uri, 3);
+  // ✨ Write with AI: the steps go right under the title
+  await vs.commands.executeCommand('ghostcoder.twWriteSteps', doc.uri, 3, false);
   assert.strictEqual(doc.getText(), '# Log in\n1. Open /login\n\n# Wrong password (2)\n1. Open /login\n2. Click "Sign in"\nExpected: "Welcome" appears\n# Empty\n');
+  // ⚡ Write steps: instantly, with no AI
+  await vs.commands.executeCommand('ghostcoder.twWriteSteps', doc.uri, 7, true);
+  assert.ok(doc.getText().endsWith('# Empty\n1. Open /\n2. Click "Go"\nExpected: a success message appears'), doc.getText());
+  assert.ok(lastCall(dir).args.includes('--quick'));
+  // The AI does not answer: the instant steps are written instead, with a warning
+  const failing = vs.open(path.join(dir, 'tests/cases/fail.md'), '# NOAI case\n');
+  failing.languageId = 'markdown';
+  vs.docs.push(failing);
+  await vs.commands.executeCommand('ghostcoder.twWriteSteps', failing.uri, 0, false);
+  assert.strictEqual(failing.getText(), '# NOAI case\n1. Open /\n2. Click "Go"\nExpected: a success message appears');
+  assert.ok(vs.messages.some((m) => /did not answer/.test(m) && /instant steps/.test(m)), vs.messages.join('\n'));
 
   // ▶ Run: only this test case, with the project's own script; special characters cannot change the pattern
   await vs.commands.executeCommand('ghostcoder.twRunCase', doc.uri, 'Wrong password (2)');
