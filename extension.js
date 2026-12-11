@@ -390,6 +390,9 @@ const caseLens = {
       } else {
         lenses.push(new vscode.CodeLens(at, { title: '▶ Run', tooltip: 'Run only this test case', command: 'ghostcoder.twRunCase', arguments: [doc.uri, title] }));
       }
+      if (first && project.secure) {
+        lenses.push(new vscode.CodeLens(at, { title: '🔒 Security cases', tooltip: 'Writes security test cases for this file (OWASP Top 10): wrong password 10 times, script text in fields, another user\'s ID… into tests/security/, for your review', command: 'ghostcoder.twSecurityCases', arguments: [doc.uri] }));
+      }
       if (first) {
         lenses.push(new vscode.CodeLens(at, { title: '➕ Negative & boundary cases', tooltip: 'Adds the test cases that are missing in this file (wrong input, empty fields, limits), marked for your review', command: 'ghostcoder.twCompleteCases', arguments: [doc.uri] }));
         first = false;
@@ -457,6 +460,56 @@ async function twCompleteCases(uri) {
   if (doc.isDirty) await doc.save();
   // In the terminal, so the QA sees what is added; the file reloads by itself
   twTerminal(project).sendText(`npx testwhisper cases complete "${doc.fileName}"`);
+}
+
+// ---------- security (testwhisper 0.4.0 or newer) ----------
+
+function needSecure(project) {
+  if (!project) {
+    vscode.window.showWarningMessage('GhostCoder: no testwhisper project found (needs ai.config and node_modules/testwhisper). Create one: npm init testwhisper@latest');
+    return false;
+  }
+  if (!project.secure) {
+    vscode.window.showInformationMessage(`GhostCoder: security checks need testwhisper 0.4.0 or newer (you have ${project.version}). Run: npm i -D testwhisper@latest`);
+    return false;
+  }
+  return true;
+}
+
+// The project of the open file, or of the first workspace folder that has one
+function activeProject() {
+  const file = vscode.window.activeTextEditor?.document.fileName;
+  const fromFile = file && !file.startsWith('Untitled') ? twProject(file) : null;
+  if (fromFile) return fromFile;
+  for (const folder of vscode.workspace.workspaceFolders || []) {
+    const project = tw.projectInFolder(folder.uri.fsPath);
+    if (project) return project;
+  }
+  return null;
+}
+
+async function twSecurityCases(uri) {
+  const target = uri || vscode.window.activeTextEditor?.document.uri;
+  if (!target) return vscode.window.showWarningMessage('GhostCoder: open a test case file (tests/cases/*.md) first.');
+  const doc = await vscode.workspace.openTextDocument(target);
+  const project = twProject(doc.fileName);
+  if (!needSecure(project)) return;
+  if (doc.isDirty) await doc.save();
+  // In the terminal, so the QA sees what was written and how many cases per OWASP category
+  twTerminal(project).sendText(tw.secureCommand('cases', doc.fileName));
+  const name = path.basename(doc.fileName).replace(/\.[^.]+$/, '');
+  const out = path.join(project.dir, 'tests', 'security', `${name}.security.md`);
+  const choice = await vscode.window.showInformationMessage(`GhostCoder: writing security test cases to tests/security/${name}.security.md. Review them before you trust them.`, 'Open the file');
+  if (choice) vscode.window.showTextDocument(vscode.Uri.file(out));
+}
+
+async function twSecurityCheck() {
+  const project = activeProject();
+  if (!needSecure(project)) return;
+  twTerminal(project).sendText(tw.secureCommand('check'));
+  const report = vscode.Uri.file(path.join(project.dir, 'security-report', 'index.html'));
+  const choice = await vscode.window.showInformationMessage('GhostCoder: checking the security of the test site in ai.config (read-only: nothing is typed or sent). The report opens when you click below, after the terminal says "Report".', 'Open the report');
+  if (choice) vscode.env.openExternal(report);
 }
 
 async function twRunCase(uri, title) {
@@ -1741,6 +1794,9 @@ function activate(context) {
     vscode.commands.registerCommand('ghostcoder.twWriteSteps', (uri, line, quick) => twWriteSteps(uri, line, quick === true)),
     vscode.commands.registerCommand('ghostcoder.twCompleteCases', (uri) => twCompleteCases(uri)),
     vscode.commands.registerCommand('ghostcoder.twRunCase', (uri, title) => twRunCase(uri, title)),
+    vscode.commands.registerCommand('ghostcoder.twSecurityCases', (uri) => twSecurityCases(uri)),
+    vscode.commands.registerCommand('ghostcoder.securityCases', () => twSecurityCases()),
+    vscode.commands.registerCommand('ghostcoder.securityCheck', twSecurityCheck),
 
     vscode.commands.registerCommand('ghostcoder.toggle', async () => {
       const now = !cfg().get('enabled');

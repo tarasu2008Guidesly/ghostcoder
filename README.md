@@ -94,6 +94,13 @@ Expected: "Invalid username or password" appears
 - Only test case files get this: other Markdown files stay quiet. Turn it off with the setting **GhostCoder: Test Case Files**.
 - Nothing shows? Run **GhostCoder: Diagnose** with the test case file open.
 
+## Security testing with testwhisper
+
+In a testwhisper project (**0.4.0** or newer), GhostCoder adds security testing for QA, mapped to the OWASP Top 10:2025:
+
+- **🔒 Security cases**: a button above the first test case in `tests/cases/*.md` (also in the right-click menu). It writes `tests/security/<name>.security.md` from your functional cases: wrong password 10 times, script and SQL text in fields, another user's ID in the address, negative quantities and more, with your real field and button names. Review them before you trust them.
+- **GhostCoder: Security Check of the Test Site**: read-only checks of the site in `ai.config` (security headers, cookies, CORS, public `.env` and `.git`, stack traces, mixed content, old libraries) with an HTML report. Nothing is typed, sent or attacked. Run it only on a site you may test.
+
 ## Data-driven tests with Excel
 
 Write a loop that reads from Excel:
@@ -203,6 +210,9 @@ Until it is published to npm, run it from the repository: `node path/to/ghostcod
 
 ## v1.1.0
 - **Less typing in plain-English test cases** — in testwhisper projects: the whole test case from its title, titles and steps finished as you type, instant suggestions with the real names of your app, and ⚡ Write steps / ✨ Write with AI / ▶ Run / ➕ Negative & boundary buttons. See "Plain-English test cases (.md) with testwhisper" above.
+
+## v1.2.0
+- **Security testing** with testwhisper 0.4.0: 🔒 Security cases button and **Security Check of the Test Site**. See "Security testing with testwhisper" above.
 
 ## Website and contact
 

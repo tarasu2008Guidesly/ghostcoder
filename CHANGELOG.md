@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0
+Security testing with testwhisper 0.4.0 or newer (OWASP Top 10:2025):
+- **🔒 Security cases** button above the first test case in `tests/cases/*.md`: writes security test cases for that file into `tests/security/` (wrong password 10 times, script and SQL text in fields, another user's ID in the address, negative quantities…), with your field and button names. Also in the right-click menu: **GhostCoder: Write Security Test Cases for This File**.
+- **GhostCoder: Security Check of the Test Site**: read-only checks of the site in `ai.config` (security headers, cookies, CORS, public `.env` / `.git`, stack traces, mixed content, old libraries) with an HTML report. Nothing is typed, sent or attacked.
+
 ## 1.1.1
 - Added a link to the website, [whisperstudio.pro](https://whisperstudio.pro/), on the Marketplace page.
 

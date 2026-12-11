@@ -1,8 +1,8 @@
 {
   "name": "ghostcoder-for-qa",
   "displayName": "GhostCoder for QA",
-  "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API.",
-  "version": "1.1.1",
+  "description": "AI ghost-text for test automation: writes Playwright tests with dummy locators, captures real locators from the browser and source code (with your permission), adds plain-English test cases, and sets up Excel data-driven tests. Works with a local Ollama model or any OpenAI-compatible API. With testwhisper: security checks of your test site and security test cases (OWASP Top 10).",
+  "version": "1.2.0",
   "homepage": "https://whisperstudio.pro/ghostcoder/",
   "publisher": "ghostcoder-qa",
   "author": {
@@ -34,7 +34,9 @@
     "testrail",
     "xray",
     "cypress",
-    "selenium"
+    "selenium",
+    "security",
+    "owasp"
   ],
   "activationEvents": [
     "onStartupFinished",
@@ -194,6 +196,18 @@
       {
         "command": "ghostcoder.twRunCase",
         "title": "GhostCoder: Run this test case (testwhisper)"
+      },
+      {
+        "command": "ghostcoder.securityCheck",
+        "title": "GhostCoder: Security Check of the Test Site (testwhisper)"
+      },
+      {
+        "command": "ghostcoder.securityCases",
+        "title": "GhostCoder: Write Security Test Cases for This File (testwhisper)"
+      },
+      {
+        "command": "ghostcoder.twSecurityCases",
+        "title": "GhostCoder: Security cases"
       }
     ],
     "keybindings": [
@@ -450,6 +464,14 @@
         {
           "command": "ghostcoder.twRunCase",
           "when": "false"
+        },
+        {
+          "command": "ghostcoder.twSecurityCases",
+          "when": "false"
+        },
+        {
+          "command": "ghostcoder.securityCases",
+          "when": "resourceExtname == .md || resourceExtname == .txt"
         }
       ],
       "editor/context": [
@@ -472,6 +494,11 @@
           "command": "ghostcoder.writeTestFromSelection",
           "group": "ghostcoder@0",
           "when": "editorHasSelection"
+        },
+        {
+          "command": "ghostcoder.securityCases",
+          "group": "ghostcoder@9",
+          "when": "resourcePath =~ /[\\\\/]tests[\\\\/]cases[\\\\/].*\\.(md|txt)$/"
         }
       ],
       "explorer/context": [
