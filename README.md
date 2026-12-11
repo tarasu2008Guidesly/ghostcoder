@@ -5,6 +5,8 @@
 > 💬 **Suggestions, ideas or problems?** Email **[tarasu2008@gmail.com](mailto:tarasu2008@gmail.com)**
 
 
+> 🌐 **Website:** [whisperstudio.pro](https://whisperstudio.pro/ghostcoder/) — features, setup guide and FAQ. GhostCoder is part of **Whisper Studio**, with its sister tool [testwhisper](https://whisperstudio.pro/testwhisper/).
+
 GhostCoder is AI ghost text for test automation. It runs on a free local model through Ollama, or on any OpenAI-compatible API.
 
 It covers six things:
@@ -202,5 +204,8 @@ Until it is published to npm, run it from the repository: `node path/to/ghostcod
 ## v1.1.0
 - **Less typing in plain-English test cases** — in testwhisper projects: the whole test case from its title, titles and steps finished as you type, instant suggestions with the real names of your app, and ⚡ Write steps / ✨ Write with AI / ▶ Run / ➕ Negative & boundary buttons. See "Plain-English test cases (.md) with testwhisper" above.
 
-## Contact
+## Website and contact
+
+Learn more at **[whisperstudio.pro](https://whisperstudio.pro/)**.
+
 Suggestions and feedback are welcome: **[tarasu2008@gmail.com](mailto:tarasu2008@gmail.com)** — Thennarasu Dinamani.

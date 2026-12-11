@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.1
+- Added a link to the website, [whisperstudio.pro](https://whisperstudio.pro/), on the Marketplace page.
+
 ## 1.1.0
 Less typing while you write plain-English test cases (`tests/cases/*.md`, `*.txt`) in testwhisper projects (testwhisper 0.3.0 or newer):
 - **Type a title, press Enter:** the whole test case appears as grey text. Tab keeps it.
